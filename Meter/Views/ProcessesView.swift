@@ -20,7 +20,7 @@ struct ProcessNode: Identifiable {
     var children: [ProcessNode]?
 }
 
-private extension String {
+extension String {
     /// Je thuismap als ~, dan past er meer in beeld.
     var abbreviatingHome: String {
         replacingOccurrences(of: NSHomeDirectory(), with: "~")

@@ -200,12 +200,42 @@ struct DiskCard: View {
 struct CostTable: View {
     let groups: [AppGroup]
     let totalCores: Int
+    @State private var expanded = Set<String>()
+
+    /// Processen van één app, samengenomen per naam en werkmap.
+    struct Part: Identifiable {
+        let id: String
+        let name: String
+        let directory: String?
+        let count: Int
+        let memory: UInt64
+        let cpu: Double
+    }
+
+    static func parts(of group: AppGroup) -> [Part] {
+        let grouped = Dictionary(grouping: group.processes) { process in
+            let directory = process.workingDirectory.flatMap { $0 == "/" ? nil : $0 }
+            return "\(process.name)|\(directory ?? "")"
+        }
+        return grouped.map { key, processes in
+            let directory = processes[0].workingDirectory.flatMap { $0 == "/" ? nil : $0 }
+            return Part(
+                id: "\(group.id)|\(key)",
+                name: processes[0].name,
+                directory: directory?.abbreviatingHome,
+                count: processes.count,
+                memory: processes.reduce(0) { $0 + $1.memory },
+                cpu: processes.reduce(0) { $0 + $1.cpu }
+            )
+        }
+        .sorted { $0.memory + UInt64($0.cpu * 1e9) > $1.memory + UInt64($1.cpu * 1e9) }
+    }
 
     var body: some View {
         let maxMemory = Double(groups.map(\.memory).max() ?? 1)
         let maxCPU = max(groups.map(\.cpu).max() ?? 0, 0.01)
         VStack(spacing: 0) {
-            CardTitle(title: "Wat het meest kost", detail: "Per app, alle hulpprocessen opgeteld")
+            CardTitle(title: "Wat het meest kost", detail: "Per app, alle hulpprocessen opgeteld. Klik op een app om hem uit te splitsen.")
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
                 .padding(.bottom, 10)
@@ -220,32 +250,82 @@ struct CostTable: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
             ForEach(groups) { group in
+                let parts = Self.parts(of: group)
+                let canExpand = parts.count > 1
+                let isOpen = canExpand && expanded.contains(group.id)
                 Rectangle().fill(Palette.divider).frame(height: 1)
-                HStack(spacing: 16) {
-                    HStack(spacing: 10) {
-                        AppIcon(path: group.iconPath, size: 18)
-                        Text(group.name).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
-                        if let summary = group.summary {
-                            Text(summary)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .help(summary)
-                        }
+                Button {
+                    guard canExpand else { return }
+                    withAnimation(.snappy(duration: 0.2)) {
+                        if isOpen { expanded.remove(group.id) } else { expanded.insert(group.id) }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(group.processes.count)")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 80, alignment: .trailing)
-                    BarCell(value: Fmt.memory(group.memory), fraction: Double(group.memory) / maxMemory, color: Palette.blue)
-                        .frame(width: 230)
-                    BarCell(value: Fmt.percent(group.cpu / Double(totalCores), digits: 1), fraction: group.cpu / maxCPU, color: Palette.orange)
-                        .frame(width: 230)
+                } label: {
+                    HStack(spacing: 16) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                                .opacity(canExpand ? 1 : 0)
+                                .frame(width: 10)
+                            AppIcon(path: group.iconPath, size: 18)
+                            Text(group.name).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                            if let summary = group.summary {
+                                Text(summary)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("\(group.processes.count)")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 80, alignment: .trailing)
+                        BarCell(value: Fmt.memory(group.memory), fraction: Double(group.memory) / maxMemory, color: Palette.blue)
+                            .frame(width: 230)
+                        BarCell(value: Fmt.percent(group.cpu / Double(totalCores), digits: 1), fraction: group.cpu / maxCPU, color: Palette.orange)
+                            .frame(width: 230)
+                    }
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .padding(.horizontal, 20)
+                    .frame(height: 34)
+                    .contentShape(.rect)
                 }
-                .font(.system(size: 13))
-                .monospacedDigit()
-                .padding(.horizontal, 20)
-                .frame(height: 34)
+                .buttonStyle(.plain)
+                .help(canExpand ? (isOpen ? "Klap \(group.name) dicht" : "Splits \(group.name) uit") : "")
+
+                if isOpen {
+                    ForEach(parts) { part in
+                        HStack(spacing: 16) {
+                            HStack(spacing: 8) {
+                                Text(part.name).lineLimit(1).layoutPriority(1)
+                                if let directory = part.directory {
+                                    Text(directory)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.head)
+                                        .help(directory)
+                                }
+                            }
+                            .padding(.leading, 54)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("\(part.count)")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 80, alignment: .trailing)
+                            BarCell(value: Fmt.memory(part.memory), fraction: Double(part.memory) / maxMemory, color: Palette.blueMid)
+                                .frame(width: 230)
+                            BarCell(value: Fmt.percent(part.cpu / Double(totalCores), digits: 1), fraction: part.cpu / maxCPU, color: Palette.orange.opacity(0.6))
+                                .frame(width: 230)
+                        }
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .padding(.horizontal, 20)
+                        .frame(height: 28)
+                        .background(Palette.track.opacity(0.35))
+                    }
+                }
             }
         }
         .card(padding: 0)
