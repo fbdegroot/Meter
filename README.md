@@ -12,9 +12,35 @@ voor Activiteitenweergave.
 
 Hulpprocessen tellen mee bij hun app: alles binnen dezelfde buitenste `.app` is één app.
 
+## Installeren
+
+Download de nieuwste DMG van [Releases](https://github.com/fbdegroot/Meter/releases/latest), open hem en sleep
+`Meter.app` naar `/Applications`. De app is ondertekend met een Developer ID, genotariseerd door Apple, en werkt
+zichzelf bij via Sparkle (dagelijks, of met *Check for Updates…* in het app-menu).
+
+Of in één keer, met het commando `meter` erbij:
+
+```bash
+scripts/install.sh
+```
+
+## Release
+
+`Releases/release.sh` doet wat het voor Peek doet: bouwen, ondertekenen met de Developer ID, notariseren, een DMG
+maken, die ondertekenen voor Sparkle, `Releases/appcast.xml` bijwerken, committen, pushen en een GitHub-release
+maken. Geïnstalleerde Meters zien de nieuwe versie bij hun volgende check.
+
+```bash
+Releases/release.sh          # de versie uit project.yml
+Releases/release.sh 0.2.0    # nieuwe versie, buildnummer gaat vanzelf omhoog
+```
+
+Het notarisatieprofiel (`AC_PASSWORD`), het Developer ID-certificaat en de Sparkle-sleutel zijn dezelfde als die van
+Peek; de publieke sleutel staat in `project.yml`.
+
 ## Commando `meter`
 
-`scripts/install.sh` bouwt een Release, zet de app in `~/Applications/Meter.app` en maakt `~/.local/bin/meter`.
+`scripts/install.sh` zet de app in `/Applications` en maakt `~/.local/bin/meter` (`--from-source` bouwt hem zelf).
 Dat commando start geen venster en geeft dezelfde metingen als tekst of JSON:
 
 ```bash

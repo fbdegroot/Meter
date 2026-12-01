@@ -8,11 +8,28 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "15.0"
+packages:
+  # Zelfde updater en versie als Peek.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.9.1
 targets:
   Meter:
     type: application
     platform: macOS
     sources: [Meter]
+    dependencies:
+      - package: Sparkle
+    info:
+      path: Meter/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Sparkle: dagelijks kijken in de feed op GitHub; de DMG is ondertekend met dezelfde sleutel als Peek.
+        SUFeedURL: https://raw.githubusercontent.com/fbdegroot/Meter/main/Releases/appcast.xml
+        SUPublicEDKey: yxMDT6ZsZOWrt+ZB7+4W1IZAbW2TmLp7IOffd1p7Ec4=
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 86400
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.degroot.Meter
@@ -20,11 +37,18 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Meter
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSHumanReadableCopyright: Meter
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "-"
         SWIFT_STRICT_CONCURRENCY: complete
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Manual
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: "-"
+        # Release wordt met de Developer ID ondertekend en daarna door Apple genotariseerd (Releases/release.sh).
+        Release:
+          CODE_SIGN_IDENTITY: "Developer ID Application"
+          DEVELOPMENT_TEAM: 9U32932L68

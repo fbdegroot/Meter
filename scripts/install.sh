@@ -1,20 +1,35 @@
 #!/bin/bash
-# Bouwt Meter (Release), zet de app in ~/Applications en maakt het commando `meter` in ~/.local/bin.
+# Installeert Meter in /Applications en maakt het commando `meter` in ~/.local/bin.
+#
+#   scripts/install.sh                 # de nieuwste release van GitHub (ondertekend, genotariseerd, updatet zichzelf)
+#   scripts/install.sh --from-source   # zelf bouwen uit deze map (Release), voor als je aan Meter werkt
 set -euo pipefail
 cd "$(dirname "$0")/.."
+APP=/Applications/Meter.app
 
-xcodegen generate -q
-xcodebuild -project Meter.xcodeproj -scheme Meter -configuration Release -derivedDataPath build \
-  -destination 'platform=macOS' build -quiet
+if [[ "${1:-}" == "--from-source" ]]; then
+  xcodegen generate -q
+  xcodebuild -project Meter.xcodeproj -scheme Meter -configuration Release -derivedDataPath build \
+    -destination 'platform=macOS' build -quiet
+  rsync -a --delete build/Build/Products/Release/Meter.app/ "$APP/"
+else
+  WORK=$(mktemp -d)
+  gh release download --repo fbdegroot/Meter --pattern 'Meter-*.dmg' --dir "$WORK"
+  MOUNT=$(hdiutil attach -nobrowse -readonly "$WORK"/Meter-*.dmg | awk -F'\t' '/\/Volumes\//{print $NF}')
+  rsync -a --delete "$MOUNT/Meter.app/" "$APP/"
+  hdiutil detach -quiet "$MOUNT"
+  rm -rf "$WORK"
+fi
 
-mkdir -p "$HOME/Applications" "$HOME/.local/bin"
-rsync -a --delete build/Build/Products/Release/Meter.app/ "$HOME/Applications/Meter.app/"
+# Een oudere kopie uit ~/Applications zou naast deze blijven staan.
+rm -rf "$HOME/Applications/Meter.app"
 
+mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/meter" <<'WRAPPER'
 #!/bin/bash
 # Gemaakt door Meter/scripts/install.sh. Zie `meter --help`.
-exec "$HOME/Applications/Meter.app/Contents/MacOS/Meter" cli "$@"
+exec /Applications/Meter.app/Contents/MacOS/Meter cli "$@"
 WRAPPER
 chmod +x "$HOME/.local/bin/meter"
 
-echo "Geïnstalleerd: ~/Applications/Meter.app en ~/.local/bin/meter"
+echo "Geïnstalleerd: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")) en ~/.local/bin/meter"

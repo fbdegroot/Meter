@@ -1,9 +1,11 @@
+import Sparkle
 import SwiftUI
 import SystemConfiguration
 
 struct MeterApp: App {
     @State private var monitor = Monitor()
     @State private var disk = DiskModel()
+    private let updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     var body: some Scene {
         Window("Meter", id: "main") {
@@ -23,6 +25,11 @@ struct MeterApp: App {
         }
         .defaultSize(width: 1280, height: 860)
         .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(updater: updaterController.updater)
+            }
+        }
     }
 }
 
