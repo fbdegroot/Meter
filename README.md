@@ -12,6 +12,22 @@ voor Activiteitenweergave.
 
 Hulpprocessen tellen mee bij hun app: alles binnen dezelfde buitenste `.app` is één app.
 
+## Commando `meter`
+
+`scripts/install.sh` bouwt een Release, zet de app in `~/Applications/Meter.app` en maakt `~/.local/bin/meter`.
+Dat commando start geen venster en geeft dezelfde metingen als tekst of JSON:
+
+```bash
+meter                      # overview: oordeel, geheugen, CPU, schijf, apps die het meest kosten
+meter memory               # verdeling met uitleg, druk, swap, grootste apps
+meter cpu --seconds 5      # CPU totaal en per kern, zwaarste apps
+meter processes CAS.Tool   # processen per app met werkmap, opdracht, starttijd en pid
+meter disk --rescan        # waar de ruimte heen gaat en wat er weg kan
+meter processes --json     # alles ook als JSON
+```
+
+Intern is het `Meter.app/Contents/MacOS/Meter cli <opdracht>` (`Meter/main.swift`).
+
 ## Bouwen
 
 ```bash
@@ -42,10 +58,4 @@ Een debug-build tekent elk scherm, licht en donker, naar PNG en stopt daarna:
 
 ```bash
 build/Build/Products/Debug/Meter.app/Contents/MacOS/Meter --snapshots /tmp/meter-shots
-```
-
-De CPU-meting per app als tekst (twee metingen met 2 seconden ertussen):
-
-```bash
-build/Build/Products/Debug/Meter.app/Contents/MacOS/Meter --print-sample
 ```

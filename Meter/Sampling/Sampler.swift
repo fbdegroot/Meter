@@ -343,6 +343,11 @@ actor Sampler {
 
     /// Hulpprocessen horen bij hun app: alles binnen dezelfde buitenste .app telt als één app.
     private func identify(_ path: String) -> (name: String, icon: String, bundle: String?) {
+        // Python of Node binnen een app-bundel (Xcode levert zijn eigen Python) hoort niet bij die app.
+        let executable = (path as NSString).lastPathComponent
+        if Sampler.interpreters.contains(executable) {
+            return (Sampler.friendlyName(executable), path, nil)
+        }
         if let range = path.range(of: ".app/") {
             let bundle = String(path[..<range.lowerBound]) + ".app"
             if let cached = bundleNames[bundle] {
