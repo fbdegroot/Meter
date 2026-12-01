@@ -203,6 +203,10 @@ struct CostTable: View {
     @Binding var mode: CostMode
     @State private var expanded = Set<String>()
 
+    /// Per app de acht grootste, de rest opgeteld. Per sessie alle sessies: een Codex-gesprek dat een paar
+    /// kleine commando's draait zou anders altijd onder "alle andere sessies" verdwijnen.
+    private var visibleCount: Int { mode == .app ? 8 : groups.count }
+
     /// Processen van één app, samengenomen per naam en werkmap.
     struct Part: Identifiable {
         let id: String
@@ -269,7 +273,7 @@ struct CostTable: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
-            ForEach(Array(groups.prefix(8))) { group in
+            ForEach(Array(groups.prefix(visibleCount))) { group in
                 let parts = Self.parts(of: group)
                 let canExpand = parts.count > 1
                 let isOpen = canExpand && expanded.contains(group.id)
@@ -349,7 +353,7 @@ struct CostTable: View {
                     }
                 }
             }
-            let rest = groups.dropFirst(8)
+            let rest = groups.dropFirst(visibleCount)
             if !rest.isEmpty {
                 let restMemory = rest.reduce(UInt64(0)) { $0 + $1.memory }
                 let restCPU = rest.reduce(0) { $0 + $1.cpu }

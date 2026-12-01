@@ -312,11 +312,19 @@ actor Sampler {
                 memory: footprint(fields.pid) ?? fields.rss * 1024,
                 cpu: cpu
             )
-            groups[identity.name, default: AppGroup(
-                id: identity.name,
-                name: identity.name,
-                iconPath: identity.icon,
-                bundlePath: identity.bundle
+            // Wat een Claude-sessie of Codex-gesprek startte, hoort bij die agent en niet bij het programma zelf:
+            // een dotnet uit een Claude-sessie staat onder Claude Code, een sleep uit Codex onder ChatGPT.
+            // Verplaatsen, niet dubbel tellen, zodat de totalen blijven kloppen.
+            let owner: (name: String, icon: String, bundle: String?) = switch row.session?.agent {
+            case .claude: ("Claude Code", "/Applications/Claude.app", nil)
+            case .codex: ("ChatGPT", Sampler.codexAppPath, nil)
+            case nil: identity
+            }
+            groups[owner.name, default: AppGroup(
+                id: owner.name,
+                name: owner.name,
+                iconPath: owner.icon,
+                bundlePath: owner.bundle ?? identity.bundle
             )].add(row)
         }
 
@@ -386,7 +394,8 @@ actor Sampler {
     /// van het proces dat `codex` startte. Lukt dat niet (het log is te oud), dan beslist de werkmap.
     private func session(ofCodex pid: Int32, command child: Int32, directory: String?) -> AgentSession? {
         let open = openCodexThreads(of: pid)
-        if open.contains(where: { codexThreads[$0.id] == nil }), Date().timeIntervalSince(lastCodexScan) > 5 {
+        let stale = Date().timeIntervalSince(lastCodexScan)
+        if (open.contains(where: { codexThreads[$0.id] == nil }) && stale > 5) || stale > 60 {
             codexThreads = Sampler.readCodexThreads()
             lastCodexScan = Date()
         }
@@ -423,25 +432,35 @@ actor Sampler {
         return threads
     }
 
-    /// Het gesprek dat dit proces startte: de laatste aanroep met dit commando, hooguit een kwartier vóór de start.
+    /// Het gesprek dat dit proces startte. Eerst op commando: de laatste aanroep met deze tekst, hooguit een
+    /// kwartier vóór de start. Past de tekst nergens (een sandbox om het commando, een andere schrijfwijze), dan op
+    /// tijd alleen: Codex schrijft de aanroep in het log en start het proces binnen een seconde.
     static func threadStarting(_ pid: Int32, among open: [(id: String, path: String)]) -> String? {
         guard let started = startTime(pid) else { return nil }
         var arguments = run("/bin/ps", ["-o", "args=", "-p", String(pid)]).trimmingCharacters(in: .whitespacesAndNewlines)
-        for shell in ["/bin/zsh -lc ", "/bin/zsh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c "] where arguments.hasPrefix(shell) {
-            arguments = String(arguments.dropFirst(shell.count))
-        }
-        let needle = String(squash(arguments).prefix(60))
-        guard !needle.isEmpty else { return nil }
-
-        var best: (id: String, gap: TimeInterval)?
-        for thread in open {
-            for call in toolCalls(in: thread.path) where call.text.contains(needle) {
-                let gap = started.timeIntervalSince(call.date)
-                guard gap > -2, gap < 900 else { continue }
-                if best == nil || gap < best!.gap { best = (thread.id, gap) }
+        // Het commando staat na de shell, ook als er een sandbox-exec voor staat.
+        for shell in ["/bin/zsh -lc ", "/bin/zsh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c "] {
+            if let range = arguments.range(of: shell, options: .backwards) {
+                arguments = String(arguments[range.upperBound...])
+                break
             }
         }
-        return best?.id
+        let needle = String(squash(arguments).prefix(60))
+
+        var byText: (id: String, gap: TimeInterval)?
+        var byTime: (id: String, gap: TimeInterval)?
+        for thread in open {
+            for call in toolCalls(in: thread.path) {
+                let gap = started.timeIntervalSince(call.date)
+                guard gap > -2, gap < 900 else { continue }
+                if !needle.isEmpty, call.text.contains(needle) {
+                    if byText == nil || gap < byText!.gap { byText = (thread.id, gap) }
+                } else if abs(gap) < 3 {
+                    if byTime == nil || abs(gap) < byTime!.gap { byTime = (thread.id, abs(gap)) }
+                }
+            }
+        }
+        return byText?.id ?? byTime?.id
     }
 
     /// De aanroepen van gereedschap in het laatste stuk van een gesprekslog, met tijd en tekst.
@@ -470,7 +489,9 @@ actor Sampler {
 
     /// Zonder aanhalingstekens, backslashes en dubbele spaties, zodat een commando en zijn JSON-vorm gelijk zijn.
     static func squash(_ text: String) -> String {
-        text.filter { $0 != "\"" && $0 != "\\" && $0 != "'" }
+        // In het log staat een regeleinde als \\n; in het proces is het een echt regeleinde. Beide worden een spatie.
+        text.replacingOccurrences(of: "\\n", with: " ").replacingOccurrences(of: "\\t", with: " ")
+            .filter { $0 != "\"" && $0 != "\\" && $0 != "'" }
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
@@ -506,6 +527,18 @@ actor Sampler {
             }
             let id = text(0)
             result[id] = CodexThread(id: id, cwd: text(1), title: text(2), updated: sqlite3_column_int64(statement, 3))
+        }
+
+        // `title` in de database is het eerste bericht. De naam die de app toont ("Clarify the request") staat in
+        // session_index.jsonl; een nieuwe naam komt er als nieuwe regel bij, dus de laatste regel per gesprek telt.
+        if let index = try? String(contentsOfFile: folder + "/session_index.jsonl", encoding: .utf8) {
+            for line in index.split(separator: "\n") {
+                guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      let id = object["id"] as? String,
+                      let name = object["thread_name"] as? String, !name.isEmpty,
+                      let thread = result[id] else { continue }
+                result[id] = CodexThread(id: id, cwd: thread.cwd, title: name, updated: thread.updated)
+            }
         }
         return result
     }
@@ -708,6 +741,9 @@ actor Sampler {
         }
         return (Sampler.friendlyName((path as NSString).lastPathComponent), path, nil)
     }
+
+    static let codexAppPath = ["/Applications/ChatGPT.app", "/Applications/Codex.app"]
+        .first { FileManager.default.fileExists(atPath: $0) } ?? "/Applications/ChatGPT.app"
 
     static func friendlyName(_ name: String) -> String {
         switch name {
