@@ -29,9 +29,9 @@ struct OverviewView: View {
 
                 Grid(horizontalSpacing: 16) {
                     GridRow {
-                        Button { screen = .memory } label: { MemoryCard(memory: snapshot.memory, top: snapshot.groups.first) }
+                        Button { screen = .memory } label: { MemoryCard(memory: snapshot.memory) }
                         Button { screen = .cpu } label: {
-                            CPUCard(cpu: snapshot.cpu, top: topCPU, samples: monitor.recent.suffix(300))
+                            CPUCard(cpu: snapshot.cpu, samples: monitor.recent.suffix(300))
                         }
                         Button { screen = .disk } label: { DiskCard() }
                     }
@@ -91,7 +91,6 @@ private struct BigNumber: View {
 
 struct MemoryCard: View {
     let memory: MemorySnapshot
-    let top: AppGroup?
 
     var body: some View {
         let status = Assessment.memory(memory)
@@ -105,7 +104,6 @@ struct MemoryCard: View {
                 }
             }
             Spacer(minLength: 0)
-            Footnote(text: Assessment.memoryNote(memory, top: top))
         }
         .card(padding: 18)
         .frame(maxHeight: .infinity)
@@ -115,7 +113,6 @@ struct MemoryCard: View {
 
 struct CPUCard: View {
     let cpu: CPUSnapshot
-    let top: AppGroup?
     let samples: ArraySlice<Sample>
 
     var body: some View {
@@ -146,7 +143,6 @@ struct CPUCard: View {
                 .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Footnote(text: Assessment.cpuNote(top: top, cores: cpu.coreCount, total: cpu.total))
         }
         .card(padding: 18)
         .frame(maxHeight: .infinity)
@@ -179,21 +175,10 @@ struct DiskCard: View {
                 ])
             }
             Spacer(minLength: 0)
-            Footnote(text: note)
         }
         .card(padding: 18)
         .frame(maxHeight: .infinity)
         .contentShape(.rect)
-    }
-
-    private var note: AttributedString {
-        if disk.scan == nil {
-            return AttributedString("Bezig met tellen: \(Fmt.disk(disk.scannedBytes)) tot nu toe.")
-        }
-        if disk.cleanable > 1_000_000_000 {
-            return AttributedString(bold: "Ongeveer **\(Fmt.disk(disk.cleanable))** kun je waarschijnlijk zonder gevolgen opruimen.")
-        }
-        return AttributedString("Er is weinig dat zonder meer weg kan.")
     }
 }
 

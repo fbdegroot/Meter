@@ -31,34 +31,6 @@ enum Assessment {
         return "Bijna vol. Met minder dan 10% vrij heeft macOS weinig ruimte voor updates en swap."
     }
 
-    static func memoryNote(_ memory: MemorySnapshot, top: AppGroup?) -> AttributedString {
-        var text: String
-        switch memory.pressure {
-        case .normal:
-            text = "Er is ruimte genoeg."
-            if memory.compressed > memory.total / 5 {
-                text += " macOS perst wel \(Fmt.memory(memory.compressedOriginal)) aan app-geheugen samen tot \(Fmt.memory(memory.compressed))."
-            }
-        case .warning:
-            text = "macOS moet hard werken om alles kwijt te kunnen."
-            if let top { text += " **\(top.name)** gebruikt het meest: \(Fmt.memory(top.memory))." }
-        case .critical:
-            text = "Het geheugen is op."
-            if let top { text += " Sluit **\(top.name)** (\(Fmt.memory(top.memory))) als je die niet nodig hebt." }
-        }
-        if memory.swapUsed > 1_073_741_824 {
-            text += " Er staat \(Fmt.memory(memory.swapUsed)) in swap op de schijf."
-        }
-        return AttributedString(bold: text)
-    }
-
-    static func cpuNote(top: AppGroup?, cores: Int, total: Double) -> AttributedString {
-        if let top, top.cpu >= 0.8 {
-            return AttributedString(bold: "**\(top.name)** gebruikt \(Fmt.cores(top.cpu)) van de \(cores) kernen.")
-        }
-        return AttributedString(bold: "Geen app vraagt veel. Alles samen gebruikt \(Fmt.percent(total)).")
-    }
-
     /// De zin bovenaan het overzicht.
     static func verdict(memory: MemorySnapshot, cpu: Double, topCPU: AppGroup?, cores: Int, volume: VolumeInfo) -> AttributedString {
         var issues: [String] = []

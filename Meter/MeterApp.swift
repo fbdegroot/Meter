@@ -13,6 +13,9 @@ struct MeterApp: App {
                 .environment(disk)
                 .frame(minWidth: 1100, minHeight: 720)
                 .task {
+                    #if DEBUG
+                    if Snapshots.printsSample { await Snapshots.printSample() }
+                    #endif
                     monitor.start()
                     disk.start()
                     #if DEBUG

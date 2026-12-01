@@ -294,21 +294,6 @@ struct LegendRow: View {
     }
 }
 
-struct Footnote: View {
-    let text: AttributedString
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Rectangle().fill(Palette.divider).frame(height: 1)
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 struct CardTitle: View {
     let title: String
     var detail: String?

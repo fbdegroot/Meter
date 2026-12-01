@@ -12,6 +12,24 @@ enum Snapshots {
         return URL(fileURLWithPath: arguments[index + 1])
     }
 
+    /// `Meter --print-sample`: twee metingen met 2 seconden ertussen, dan de zwaarste apps als tekst.
+    static var printsSample: Bool { ProcessInfo.processInfo.arguments.contains("--print-sample") }
+
+    static func printSample() async {
+        let sampler = Sampler()
+        _ = await sampler.sample()
+        try? await Task.sleep(for: .seconds(2))
+        let snapshot = await sampler.sample()
+        print("CPU totaal: \(Fmt.percent(snapshot.cpu.total)) van \(snapshot.cpu.coreCount) kernen")
+        for group in snapshot.groups.sorted(by: { $0.cpu > $1.cpu }).prefix(5) {
+            print("\(group.name): \(Fmt.cores(group.cpu)) kernen, \(group.processes.count) processen")
+            for process in group.processes.sorted(by: { $0.cpu > $1.cpu }).prefix(3) {
+                print("   pid \(process.pid) \(process.name): \(Fmt.cores(process.cpu))")
+            }
+        }
+        exit(0)
+    }
+
     static func run(monitor: Monitor, disk: DiskModel, into directory: URL) async {
         // Genoeg metingen voor de grafieken, en wachten tot de schijf geteld is.
         // Opnieuw tellen, zodat te zien is dat de meting tijdens het tellen doorloopt.

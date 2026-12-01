@@ -43,3 +43,9 @@ Een debug-build tekent elk scherm, licht en donker, naar PNG en stopt daarna:
 ```bash
 build/Build/Products/Debug/Meter.app/Contents/MacOS/Meter --snapshots /tmp/meter-shots
 ```
+
+De CPU-meting per app als tekst (twee metingen met 2 seconden ertussen):
+
+```bash
+build/Build/Products/Debug/Meter.app/Contents/MacOS/Meter --print-sample
+```
