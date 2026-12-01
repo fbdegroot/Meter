@@ -68,7 +68,7 @@ struct MemoryView: View {
                     .card()
                     .frame(maxWidth: .infinity)
 
-                    TopMemoryList(groups: filtered(snapshot.groups))
+                    TopMemoryList(groups: filtered(snapshot.groups), totalMemory: memory.total)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -124,9 +124,11 @@ struct PressureChart: View {
 
 struct TopMemoryList: View {
     let groups: [AppGroup]
+    let totalMemory: UInt64
 
     var body: some View {
-        let maxMemory = Double(groups.map(\.memory).max() ?? 1)
+        // Vaste schaal: een volle balk is al het geheugen van de Mac.
+        let maxMemory = Double(max(totalMemory, 1))
         VStack(spacing: 0) {
             CardTitle(title: "Grootste gebruikers", detail: "Per app")
                 .padding(.horizontal, 20)

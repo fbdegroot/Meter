@@ -38,7 +38,7 @@ struct OverviewView: View {
                     .buttonStyle(.plain)
                 }
 
-                CostTable(groups: costRows(snapshot), totalCores: cores)
+                CostTable(groups: costRows(snapshot), totalCores: cores, totalMemory: snapshot.memory.total)
             }
         } else {
             ProgressView("Eerste meting…")
@@ -200,6 +200,7 @@ struct DiskCard: View {
 struct CostTable: View {
     let groups: [AppGroup]
     let totalCores: Int
+    let totalMemory: UInt64
     @State private var expanded = Set<String>()
 
     /// Processen van één app, samengenomen per naam en werkmap.
@@ -232,8 +233,8 @@ struct CostTable: View {
     }
 
     var body: some View {
-        let maxMemory = Double(groups.map(\.memory).max() ?? 1)
-        let maxCPU = max(groups.map(\.cpu).max() ?? 0, 0.01)
+        // Balken op een vaste schaal: vol is al het geheugen of de hele CPU, niet de grootste in de lijst.
+        let maxMemory = Double(max(totalMemory, 1)); let maxCPU = Double(max(totalCores, 1))
         VStack(spacing: 0) {
             CardTitle(title: "Wat het meest kost", detail: "Per app, alle hulpprocessen opgeteld. Klik op een app om hem uit te splitsen.")
                 .padding(.horizontal, 20)
@@ -242,7 +243,7 @@ struct CostTable: View {
             HStack(spacing: 16) {
                 Text("App").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Processen").frame(width: 80, alignment: .trailing)
-                Text("Geheugen").frame(width: 230, alignment: .leading)
+                Text("Geheugen, deel van \(Fmt.memory(totalMemory))").frame(width: 230, alignment: .leading)
                 Text("CPU, deel van je Mac").frame(width: 230, alignment: .leading)
             }
             .font(.system(size: 11, weight: .semibold))
