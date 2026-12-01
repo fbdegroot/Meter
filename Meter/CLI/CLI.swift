@@ -91,17 +91,23 @@ enum CLI {
     struct Part {
         let name: String
         let directory: String?
+        let session: ClaudeSession?
         let processes: [ProcessRow]
         var memory: UInt64 { processes.reduce(0) { $0 + $1.memory } }
         var cpu: Double { processes.reduce(0) { $0 + $1.cpu } }
     }
 
-    /// De processen van een app, samengenomen per naam en werkmap, zoals in de app.
+    /// De processen van een app, samengenomen per naam, werkmap en Claude-sessie, zoals in de app.
     static func parts(_ group: AppGroup) -> [Part] {
-        Dictionary(grouping: group.processes) { "\($0.name)|\(directory($0) ?? "")" }
+        Dictionary(grouping: group.processes) { "\($0.name)|\(directory($0) ?? "")|\($0.session?.id ?? $0.session?.title ?? "")" }
             .values
-            .map { Part(name: $0[0].name, directory: directory($0[0]), processes: $0.sorted { $0.memory > $1.memory }) }
+            .map { Part(name: $0[0].name, directory: directory($0[0]), session: $0[0].session, processes: $0.sorted { $0.memory > $1.memory }) }
             .sorted { $0.memory > $1.memory }
+    }
+
+    /// Werkmap en sessie in één kolom: "~/Code/CAS · sessie Labrapport".
+    static func place(_ directory: String?, _ session: ClaudeSession?) -> String {
+        [directory.map(home), session.map { "sessie \($0.title)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func directory(_ process: ProcessRow) -> String? {
@@ -146,7 +152,7 @@ enum CLI {
                 date: snapshot.date,
                 verdict: String(verdict.characters),
                 memory: MemoryJSON(snapshot.memory),
-                cpu: CPUJSON(snapshot.cpu),
+                cpu: CPUJSON(snapshot),
                 disk: DiskJSON(volume: volume, scan: scan),
                 apps: apps.map { AppJSON($0, cores: cores, withProcesses: false) }
             ))
@@ -169,6 +175,8 @@ enum CLI {
         print(row([("Schijf", 10), ("\(Fmt.disk(volume.available)) vrij van \(Fmt.disk(volume.total))", 34), (disk.label, 16)]) + diskNote)
         print("\nWat het meest kost (per app, CPU als deel van de hele Mac)\n")
         printApps(apps, snapshot: snapshot, partsPerApp: 4, processDetails: false)
+        printRest(Array(costOrder(snapshot).dropFirst(apps.count)), snapshot: snapshot)
+        printUnattributed(snapshot)
     }
 
     static func memory(_ options: Options) async {
@@ -195,7 +203,7 @@ enum CLI {
         let cpu = snapshot.cpu
         let apps = Array(snapshot.groups.sorted { $0.cpu > $1.cpu }.prefix(options.limit ?? 10))
         if options.json {
-            output(CPUReportJSON(date: snapshot.date, seconds: options.seconds, cpu: CPUJSON(cpu),
+            output(CPUReportJSON(date: snapshot.date, seconds: options.seconds, cpu: CPUJSON(snapshot),
                                  apps: apps.map { AppJSON($0, cores: cpu.coreCount, withProcesses: false) }))
             return
         }
@@ -207,6 +215,8 @@ enum CLI {
         if !efficiency.isEmpty { print("Efficiencykernen:  \(efficiency.joined(separator: " "))") }
         print("\nZwaarste apps (CPU als deel van de hele Mac)\n")
         printApps(apps, snapshot: snapshot, partsPerApp: 3, processDetails: false)
+        printRest(Array(snapshot.groups.sorted { $0.cpu > $1.cpu }.dropFirst(apps.count)), snapshot: snapshot)
+        printUnattributed(snapshot)
     }
 
     static func processes(_ options: Options) async {
@@ -288,13 +298,14 @@ enum CLI {
                 if parts.count > 1 {
                     print(row([("  " + part.name, 34, false), ("\(part.processes.count)", 5, true), (Fmt.memory(part.memory), 10, true),
                                (Fmt.percent(part.cpu / cores, digits: 1), 8, true), (Fmt.cores(part.cpu), 8, true), ("", 2, false),
-                               (part.directory.map(home) ?? "", 0, false)]))
+                               (place(part.directory, part.session), 0, false)]))
                 }
                 if processDetails {
                     for process in part.processes {
                         let started = process.started.map { "gestart \(when($0))" } ?? ""
                         print("      pid \(process.pid)  \(Fmt.memory(process.memory))  \(Fmt.cores(process.cpu)) kernen  \(started)")
                         if let directory = directory(process) { print("        werkmap:  \(home(directory))") }
+                        if let session = process.session { print("        sessie:   \(session.title)\(session.id.map { " (\($0))" } ?? "")") }
                         print("        opdracht: \(home(process.command ?? process.path))")
                     }
                 }
@@ -303,6 +314,21 @@ enum CLI {
                 print("    en \(parts.count - shown.count) meer")
             }
         }
+    }
+
+    static func printRest(_ rest: [AppGroup], snapshot: Snapshot) {
+        guard !rest.isEmpty else { return }
+        let cpu = rest.reduce(0) { $0 + $1.cpu }
+        print(row([("Alle andere apps (\(rest.count))", 34, false), ("\(rest.reduce(0) { $0 + $1.processes.count })", 5, true),
+                   (Fmt.memory(rest.reduce(UInt64(0)) { $0 + $1.memory }), 10, true),
+                   (Fmt.percent(cpu / Double(snapshot.cpu.coreCount), digits: 1), 8, true), (Fmt.cores(cpu), 8, true)]))
+    }
+
+    static func printUnattributed(_ snapshot: Snapshot) {
+        let cores = snapshot.unattributedCores
+        guard cores >= 0.3 else { return }
+        print(row([("Kort draaiende processen en kernel", 34, false), ("", 5, true), ("", 10, true),
+                   (Fmt.percent(cores / Double(snapshot.cpu.coreCount), digits: 1), 8, true), (Fmt.cores(cores), 8, true)]))
     }
 
     static func header(_ date: Date) -> String {
@@ -382,8 +408,12 @@ struct CPUJSON: Encodable {
     let total: Double
     let performanceCores: [Double]
     let efficiencyCores: [Double]
+    /// Kernen die bij geen zichtbaar proces horen: kort draaiende processen en de kernel.
+    let unattributedCores: Double
 
-    init(_ cpu: CPUSnapshot) {
+    init(_ snapshot: Snapshot) {
+        let cpu = snapshot.cpu
+        unattributedCores = snapshot.unattributedCores
         total = cpu.total
         efficiencyCores = Array(cpu.cores.prefix(cpu.efficiencyCount))
         performanceCores = Array(cpu.cores.dropFirst(cpu.efficiencyCount))
@@ -395,6 +425,7 @@ struct ProcessJSON: Encodable {
     let name, path: String
     let command, workingDirectory: String?
     let started: Date?
+    let session: SessionJSON?
     let memoryBytes: UInt64
     let cpuCores: Double
 
@@ -406,6 +437,7 @@ struct ProcessJSON: Encodable {
         command = process.command
         workingDirectory = CLI.directory(process)
         started = process.started
+        session = process.session.map(SessionJSON.init)
         memoryBytes = process.memory
         cpuCores = process.cpu
     }
@@ -414,6 +446,7 @@ struct ProcessJSON: Encodable {
 struct PartJSON: Encodable {
     let name: String
     let workingDirectory: String?
+    let session: SessionJSON?
     let processCount: Int
     let memoryBytes: UInt64
     let cpuCores: Double
@@ -439,7 +472,7 @@ struct AppJSON: Encodable {
         cpuCores = group.cpu
         cpuShare = group.cpu / Double(max(cores, 1))
         parts = CLI.parts(group).map { part in
-            PartJSON(name: part.name, workingDirectory: part.directory, processCount: part.processes.count,
+            PartJSON(name: part.name, workingDirectory: part.directory, session: part.session.map(SessionJSON.init), processCount: part.processes.count,
                      memoryBytes: part.memory, cpuCores: part.cpu, pids: part.processes.map(\.pid),
                      processes: withProcesses ? part.processes.map(ProcessJSON.init) : nil)
         }
@@ -521,4 +554,14 @@ struct CPUReportJSON: Encodable {
 struct ProcessesJSON: Encodable {
     let date: Date
     let apps: [AppJSON]
+}
+
+struct SessionJSON: Encodable {
+    let id: String?
+    let title: String
+
+    init(_ session: ClaudeSession) {
+        id = session.id
+        title = session.title
+    }
 }

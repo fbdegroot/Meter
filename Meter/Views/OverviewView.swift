@@ -38,7 +38,7 @@ struct OverviewView: View {
                     .buttonStyle(.plain)
                 }
 
-                CostTable(groups: costRows(snapshot), totalCores: cores, totalMemory: snapshot.memory.total)
+                CostTable(groups: costRows(snapshot), totalCores: cores, totalMemory: snapshot.memory.total, unattributedCores: snapshot.unattributedCores)
             }
         } else {
             ProgressView("Eerste meting…")
@@ -50,9 +50,10 @@ struct OverviewView: View {
         let total = Double(max(snapshot.memory.total, 1))
         let cores = Double(snapshot.cpu.coreCount)
         let filtered = snapshot.groups.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
-        return Array(filtered.sorted {
+        // Allemaal, gesorteerd: de tabel toont de eerste acht en telt de rest op in één rij.
+        return filtered.sorted {
             Double($0.memory) / total + $0.cpu / cores > Double($1.memory) / total + $1.cpu / cores
-        }.prefix(8))
+        }
     }
 }
 
@@ -186,6 +187,7 @@ struct CostTable: View {
     let groups: [AppGroup]
     let totalCores: Int
     let totalMemory: UInt64
+    let unattributedCores: Double
     @State private var expanded = Set<String>()
 
     /// Processen van één app, samengenomen per naam en werkmap.
@@ -193,6 +195,7 @@ struct CostTable: View {
         let id: String
         let name: String
         let directory: String?
+        let session: ClaudeSession?
         let count: Int
         let memory: UInt64
         let cpu: Double
@@ -201,7 +204,7 @@ struct CostTable: View {
     static func parts(of group: AppGroup) -> [Part] {
         let grouped = Dictionary(grouping: group.processes) { process in
             let directory = process.workingDirectory.flatMap { $0 == "/" ? nil : $0 }
-            return "\(process.name)|\(directory ?? "")"
+            return "\(process.name)|\(directory ?? "")|\(process.session?.id ?? process.session?.title ?? "")"
         }
         return grouped.map { key, processes in
             let directory = processes[0].workingDirectory.flatMap { $0 == "/" ? nil : $0 }
@@ -209,6 +212,7 @@ struct CostTable: View {
                 id: "\(group.id)|\(key)",
                 name: processes[0].name,
                 directory: directory?.abbreviatingHome,
+                session: processes[0].session,
                 count: processes.count,
                 memory: processes.reduce(0) { $0 + $1.memory },
                 cpu: processes.reduce(0) { $0 + $1.cpu }
@@ -227,15 +231,16 @@ struct CostTable: View {
                 .padding(.bottom, 10)
             HStack(spacing: 16) {
                 Text("App").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Claude-sessie").frame(width: Self.sessionWidth, alignment: .leading)
                 Text("Processen").frame(width: 80, alignment: .trailing)
-                Text("Geheugen, deel van \(Fmt.memory(totalMemory))").frame(width: 230, alignment: .leading)
-                Text("CPU, deel van je Mac").frame(width: 230, alignment: .leading)
+                Text("Geheugen, deel van \(Fmt.memory(totalMemory))").frame(width: 190, alignment: .leading)
+                Text("CPU, deel van je Mac").frame(width: 190, alignment: .leading)
             }
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
-            ForEach(groups) { group in
+            ForEach(Array(groups.prefix(8))) { group in
                 let parts = Self.parts(of: group)
                 let canExpand = parts.count > 1
                 let isOpen = canExpand && expanded.contains(group.id)
@@ -264,13 +269,14 @@ struct CostTable: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        sessionCell(Set(group.processes.compactMap(\.session)))
                         Text("\(group.processes.count)")
                             .foregroundStyle(.secondary)
                             .frame(width: 80, alignment: .trailing)
                         BarCell(value: Fmt.memory(group.memory), fraction: Double(group.memory) / maxMemory, color: Palette.blue)
-                            .frame(width: 230)
+                            .frame(width: 190)
                         BarCell(value: Fmt.percent(group.cpu / Double(totalCores), digits: 1), fraction: group.cpu / maxCPU, color: Palette.orange)
-                            .frame(width: 230)
+                            .frame(width: 190)
                     }
                     .font(.system(size: 13))
                     .monospacedDigit()
@@ -297,13 +303,14 @@ struct CostTable: View {
                             }
                             .padding(.leading, 54)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            sessionCell(part.session.map { [$0] } ?? [])
                             Text("\(part.count)")
                                 .foregroundStyle(.secondary)
                                 .frame(width: 80, alignment: .trailing)
                             BarCell(value: Fmt.memory(part.memory), fraction: Double(part.memory) / maxMemory, color: Palette.blueMid)
-                                .frame(width: 230)
+                                .frame(width: 190)
                             BarCell(value: Fmt.percent(part.cpu / Double(totalCores), digits: 1), fraction: part.cpu / maxCPU, color: Palette.orange.opacity(0.6))
-                                .frame(width: 230)
+                                .frame(width: 190)
                         }
                         .font(.system(size: 12))
                         .monospacedDigit()
@@ -313,8 +320,87 @@ struct CostTable: View {
                     }
                 }
             }
+            let rest = groups.dropFirst(8)
+            if !rest.isEmpty {
+                let restMemory = rest.reduce(UInt64(0)) { $0 + $1.memory }
+                let restCPU = rest.reduce(0) { $0 + $1.cpu }
+                Rectangle().fill(Palette.divider).frame(height: 1)
+                HStack(spacing: 16) {
+                    HStack(spacing: 8) {
+                        Color.clear.frame(width: 10)
+                        Image(systemName: "square.stack")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        Text("Alle andere apps").fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                        Text("\(rest.count) apps, samen")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: Self.sessionWidth, height: 1)
+                    Text("\(rest.reduce(0) { $0 + $1.processes.count })")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 80, alignment: .trailing)
+                    BarCell(value: Fmt.memory(restMemory), fraction: Double(restMemory) / maxMemory, color: Palette.gray)
+                        .frame(width: 190)
+                    BarCell(value: Fmt.percent(restCPU / Double(totalCores), digits: 1), fraction: restCPU / maxCPU, color: Palette.gray)
+                        .frame(width: 190)
+                }
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .padding(.horizontal, 20)
+                .frame(height: 34)
+            }
+            if unattributedCores >= 0.3 {
+                Rectangle().fill(Palette.divider).frame(height: 1)
+                HStack(spacing: 16) {
+                    HStack(spacing: 8) {
+                        Color.clear.frame(width: 10)
+                        Image(systemName: "bolt.horizontal")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        Text("Kort draaiende processen en kernel").fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                        Text("liepen korter dan 2 seconden, of zijn van macOS zelf")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: Self.sessionWidth, height: 1)
+                    Text("").frame(width: 80)
+                    Text("").frame(width: 190)
+                    BarCell(value: Fmt.percent(unattributedCores / Double(totalCores), digits: 1),
+                            fraction: unattributedCores / maxCPU, color: Palette.gray)
+                        .frame(width: 190)
+                }
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .padding(.horizontal, 20)
+                .frame(height: 34)
+                .help("CPU die bij geen zichtbaar proces hoort: processen die begonnen en stopten tussen twee metingen, en de kernel. Zo telt de lijst op tot het totaal.")
+            }
         }
         .card(padding: 0)
+    }
+
+    static let sessionWidth: CGFloat = 200
+
+    /// Eén sessie als klikbare naam; meerdere als aantal.
+    @ViewBuilder
+    private func sessionCell(_ sessions: Set<ClaudeSession>) -> some View {
+        Group {
+            if sessions.count == 1, let session = sessions.first {
+                SessionBadge(session: session)
+            } else if sessions.count > 1 {
+                Text("\(sessions.count) sessies")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: Self.sessionWidth, alignment: .leading)
     }
 }
 
@@ -363,5 +449,27 @@ extension MemorySnapshot {
             MemoryPart(id: "free", name: "Vrij", bytes: free, color: Palette.free,
                        explanation: "Helemaal ongebruikt. Weinig vrij is normaal: lege ruimte is verspilde ruimte."),
         ]
+    }
+}
+
+/// De Claude-sessie die een proces startte; klik opent hem in de Claude-app.
+struct SessionBadge: View {
+    let session: ClaudeSession
+
+    var body: some View {
+        if let link = session.link {
+            Link(destination: link) { label }
+                .buttonStyle(.plain)
+                .help("Gestart door de Claude-sessie \"\(session.title)\". Klik om hem te openen.")
+        } else {
+            label.help("Gestart door \(session.title)")
+        }
+    }
+
+    private var label: some View {
+        Label(session.title, systemImage: "bubble.left")
+            .font(.system(size: 12))
+            .foregroundStyle(Palette.blue)
+            .lineLimit(1)
     }
 }

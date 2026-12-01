@@ -16,6 +16,8 @@ struct ProcessNode: Identifiable {
     var pid: Int32?
     var bundlePath: String?
     var workingDirectory = ""
+    var session = ""
+    var sessionLink: URL?
     var detail = ""
     var children: [ProcessNode]?
 }
@@ -80,6 +82,13 @@ struct ProcessesView: View {
                             .help(node.workingDirectory)
                     }
                     .width(min: 120, ideal: 220)
+                    TableColumn("Sessie", value: \.session) { node in
+                        Text(node.session)
+                            .foregroundStyle(node.sessionLink == nil ? .secondary : Palette.blue)
+                            .lineLimit(1)
+                            .help(node.session)
+                    }
+                    .width(min: 100, ideal: 180)
                     TableColumn("Wat draait er", value: \.detail) { node in
                         Text(node.detail)
                             .foregroundStyle(node.kind == .info ? .primary : .secondary)
@@ -132,6 +141,9 @@ struct ProcessesView: View {
                 Button("Open in Finder") { reveal(node.detail) }
             }
         case .process, .subgroup, .app:
+            if let link = node.sessionLink {
+                Button("Open sessie in Claude") { NSWorkspace.shared.open(link) }
+            }
             if !node.workingDirectory.isEmpty, node.kind == .process {
                 Button("Open werkmap in Finder") { reveal(node.workingDirectory) }
                 Button("Kopieer werkmap") { copy(node.workingDirectory) }
@@ -162,6 +174,7 @@ struct ProcessesView: View {
                 || group.processes.contains {
                     $0.name.localizedCaseInsensitiveContains(search)
                         || ($0.workingDirectory?.localizedCaseInsensitiveContains(search) ?? false)
+                        || ($0.session?.title.localizedCaseInsensitiveContains(search) ?? false)
                 }
         }
 
@@ -188,6 +201,8 @@ struct ProcessesView: View {
                 pid: group.processes.count == 1 ? group.processes[0].pid : nil,
                 bundlePath: group.bundlePath,
                 workingDirectory: sharedDirectory(group.processes),
+                session: sharedSession(group.processes).title,
+                sessionLink: sharedSession(group.processes).link,
                 detail: group.summary ?? (group.processes.count == 1 ? (group.processes[0].command ?? group.processes[0].path).abbreviatingHome : ""),
                 children: group.processes.count == 1 ? children : children.sorted(using: sortOrder)
             )
@@ -206,6 +221,8 @@ struct ProcessesView: View {
             cpu: processes.reduce(0) { $0 + $1.cpu },
             count: processes.count,
             workingDirectory: sharedDirectory(processes),
+            session: sharedSession(processes).title,
+            sessionLink: sharedSession(processes).link,
             detail: "\(processes.count) processen",
             children: processes.map { processNode($0, byPid: byPid) }.sorted(using: sortOrder)
         )
@@ -215,6 +232,7 @@ struct ProcessesView: View {
         let directory = meaningful(process.workingDirectory)
         var info: [(String, String)] = []
         if let directory { info.append(("Werkmap", directory.abbreviatingHome)) }
+        if let session = process.session { info.append(("Sessie", session.title)) }
         info.append(("Opdracht", (process.command ?? process.path).abbreviatingHome))
         if let started = process.started { info.append(("Gestart", Self.describe(started))) }
         if let parent = byPid[process.parent] {
@@ -235,11 +253,23 @@ struct ProcessesView: View {
             count: 1,
             pid: process.pid,
             workingDirectory: directory?.abbreviatingHome ?? "",
+            session: process.session?.title ?? "",
+            sessionLink: process.session?.link,
             detail: (process.command ?? process.path).abbreviatingHome,
             children: info.map { key, value in
-                ProcessNode(id: "info-\(process.pid)-\(key)", kind: .info, name: key, detail: value)
+                ProcessNode(id: "info-\(process.pid)-\(key)", kind: .info, name: key, sessionLink: key == "Sessie" ? process.session?.link : nil, detail: value)
             }
         )
+    }
+
+    /// De Claude-sessie die alle processen delen.
+    private func sharedSession(_ processes: [ProcessRow]) -> (title: String, link: URL?) {
+        let sessions = Set(processes.compactMap(\.session))
+        switch sessions.count {
+        case 0: return ("", nil)
+        case 1: return (sessions.first!.title, sessions.first!.link)
+        default: return ("\(sessions.count) verschillende", nil)
+        }
     }
 
     /// De werkmap die alle processen delen; "/" zegt niets en telt niet mee.

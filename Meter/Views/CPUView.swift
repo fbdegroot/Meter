@@ -214,6 +214,15 @@ struct CPUAppsTable: View {
                     cores: Fmt.cores(restCPU),
                     muted: true)
             }
+            if snapshot.unattributedCores >= 0.3 {
+                Rectangle().fill(Palette.divider).frame(height: 1)
+                row(name: "Kort draaiende processen en kernel",
+                    now: Fmt.percent(snapshot.unattributedCores / cores, digits: 1),
+                    average: "",
+                    cores: Fmt.cores(snapshot.unattributedCores),
+                    muted: true)
+                    .help("Processen die begonnen en stopten tussen twee metingen, en de kernel.")
+            }
         }
         .padding(.bottom, 6)
         .card(padding: 0)

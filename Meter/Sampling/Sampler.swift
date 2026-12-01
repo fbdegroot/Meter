@@ -47,11 +47,22 @@ struct ProcessRow: Sendable, Identifiable, Hashable {
     /// Alleen bekend bij je eigen processen.
     let workingDirectory: String?
     let started: Date?
+    /// De Claude-sessie die dit proces (via zijn ouders) gestart heeft.
+    let session: ClaudeSession?
     let memory: UInt64
     /// Aantal kernen: 1,0 is één volle kern.
     let cpu: Double
 
     var id: Int32 { pid }
+}
+
+struct ClaudeSession: Sendable, Hashable {
+    /// `local_…` bij een sessie uit de Claude-app; leeg bij Claude Code in een terminal.
+    let id: String?
+    let title: String
+
+    /// Opent de sessie in de Claude-app.
+    var link: URL? { id.flatMap { URL(string: "claude://claude.ai/epitaxy/\($0)") } }
 }
 
 struct AppGroup: Sendable, Identifiable {
@@ -91,6 +102,12 @@ struct Snapshot: Sendable {
     let groups: [AppGroup]
 
     var processCount: Int { groups.reduce(0) { $0 + $1.processes.count } }
+
+    /// CPU in kernen die bij geen zichtbaar proces hoort: de kernel, en processen die begonnen en
+    /// stopten tussen twee metingen. Zo telt de lijst op tot het totaal.
+    var unattributedCores: Double {
+        max(0, cpu.total * Double(cpu.coreCount) - groups.reduce(0) { $0 + $1.cpu })
+    }
 }
 
 /// Leest geheugen, CPU en processen. Elke aanroep van `sample()` vergelijkt met de vorige,
@@ -106,6 +123,10 @@ actor Sampler {
     private var bundleNames: [String: String] = [:]
     private var commandCache: [Int32: String] = [:]
     private var detailsCache: [Int32: Details] = [:]
+    /// Per `claude`-proces: sessie-id en naam uit zijn omgeving.
+    private var sessionIDs: [Int32: (String?, String?)] = [:]
+    private var sessionTitles: [String: String] = [:]
+    private var lastTitleScan = Date.distantPast
 
     func sample() -> Snapshot {
         let now = Date()
@@ -215,13 +236,22 @@ actor Sampler {
         let commands = commandLines(for: rows.filter {
             Sampler.interpreters.contains(($0.path as NSString).lastPathComponent)
         }.map(\.pid))
+        let parents = Dictionary(rows.map { ($0.pid, $0.parent) }, uniquingKeysWith: { first, _ in first })
+        let claudes = Set(rows.filter { ($0.path as NSString).lastPathComponent == "claude" }.map(\.pid))
+        refreshSessionTitles(now: now)
 
         for fields in rows {
             times[fields.pid] = fields.cpuTime
 
             var cpu = 0.0
-            if interval > 0, let before = previousTimes[fields.pid] {
-                cpu = max(0, (fields.cpuTime - before) / interval)
+            if interval > 0 {
+                if let before = previousTimes[fields.pid] {
+                    cpu = max(0, (fields.cpuTime - before) / interval)
+                } else if !previousTimes.isEmpty {
+                    // Nieuw sinds de vorige meting: al zijn CPU-tijd viel in deze periode.
+                    // Zonder dit telden processen die steeds kort draaien (CAS.Tool ocr) als 0.
+                    cpu = fields.cpuTime / interval
+                }
             }
             let identity = identify(fields.path)
             let executable = (fields.path as NSString).lastPathComponent
@@ -235,6 +265,7 @@ actor Sampler {
                 command: command,
                 workingDirectory: details.workingDirectory,
                 started: details.started,
+                session: owningSession(fields.pid, parents: parents, claudes: claudes),
                 memory: footprint(fields.pid) ?? fields.rss * 1024,
                 cpu: cpu
             )
@@ -249,7 +280,92 @@ actor Sampler {
         previousTimes = times
         commandCache = commandCache.filter { times[$0.key] != nil }
         detailsCache = detailsCache.filter { times[$0.key] != nil }
+        sessionIDs = sessionIDs.filter { times[$0.key] != nil }
         return groups.values.sorted { $0.memory > $1.memory }
+    }
+
+    // MARK: Claude-sessies
+
+    /// Loopt de ouders af tot een `claude`-proces; dat proces weet in zijn omgeving bij welke sessie het hoort.
+    private func owningSession(_ pid: Int32, parents: [Int32: Int32], claudes: Set<Int32>) -> ClaudeSession? {
+        var current = pid
+        for _ in 0..<40 {
+            if claudes.contains(current) { return session(ofClaude: current) }
+            guard let parent = parents[current], parent > 1 else { return nil }
+            current = parent
+        }
+        return nil
+    }
+
+    private func session(ofClaude pid: Int32) -> ClaudeSession {
+        if sessionIDs[pid] == nil {
+            let environment = Sampler.environment(of: pid, keys: ["CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_SESSION_NAME"])
+            sessionIDs[pid] = (environment["CLAUDE_CODE_HOST_SESSION_ID"], environment["CLAUDE_CODE_SESSION_NAME"])
+        }
+        let (id, name) = sessionIDs[pid] ?? (nil, nil)
+        guard let id else { return ClaudeSession(id: nil, title: name ?? "Claude Code in Terminal") }
+        if sessionTitles[id] == nil, Date().timeIntervalSince(lastTitleScan) > 5 {
+            scanSessionTitles()
+        }
+        return ClaudeSession(id: id, title: sessionTitles[id] ?? name ?? id)
+    }
+
+    /// Titels veranderen (de app geeft een sessie later een naam); eens per minuut opnieuw lezen is genoeg.
+    private func refreshSessionTitles(now: Date) {
+        if now.timeIntervalSince(lastTitleScan) > 60 { scanSessionTitles() }
+    }
+
+    /// De Claude-app bewaart elke sessie als `claude-code-sessions/<account>/<org>/local_….json` met een titel.
+    private func scanSessionTitles() {
+        lastTitleScan = Date()
+        let root = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/Claude/claude-code-sessions")
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+                                                              options: [.skipsHiddenFiles]) else { return }
+        while let url = enumerator.nextObject() as? URL {
+            guard url.lastPathComponent.hasPrefix("local_"), url.pathExtension == "json",
+                  let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = object["sessionId"] as? String,
+                  let title = object["title"] as? String else { continue }
+            sessionTitles[id] = title
+        }
+    }
+
+    /// Leest alleen de gevraagde variabelen uit de omgeving van een eigen proces; de rest (ook sleutels) blijft liggen.
+    static func environment(of pid: Int32, keys: Set<String>) -> [String: String] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [:] }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return [:] }
+
+        // Opbouw: aantal argumenten, het pad, nullen, de argumenten, dan de omgeving.
+        let argumentCount = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        var index = MemoryLayout<Int32>.size
+        while index < size, buffer[index] != 0 { index += 1 }
+        while index < size, buffer[index] == 0 { index += 1 }
+        var skipped: Int32 = 0
+        while index < size, skipped < argumentCount {
+            while index < size, buffer[index] != 0 { index += 1 }
+            index += 1
+            skipped += 1
+        }
+
+        var result: [String: String] = [:]
+        while index < size {
+            let start = index
+            while index < size, buffer[index] != 0 { index += 1 }
+            if index == start { break }
+            let entry = buffer[start..<index]
+            if let equals = entry.firstIndex(of: UInt8(ascii: "=")) {
+                let key = String(decoding: entry[start..<equals], as: UTF8.self)
+                if keys.contains(key) {
+                    result[key] = String(decoding: entry[(equals + 1)...], as: UTF8.self)
+                }
+            }
+            index += 1
+        }
+        return result
     }
 
     private struct Details: Sendable {
