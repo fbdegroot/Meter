@@ -15,6 +15,7 @@ enum CLI {
       processes [zoekterm]   Processen per app, met werkmap, opdracht, starttijd en pid
                              (de zoekterm zoekt in app, proces, werkmap en opdracht)
       disk                   Waar de schijfruimte heen gaat en wat er weg kan
+      sessions [zoekterm]    Wat elke Claude-sessie en elk Codex-gesprek kost, met zijn processen
 
     Opties:
       --json         Uitvoer als JSON (getallen in bytes, CPU als kernen en als deel van de Mac)
@@ -70,6 +71,7 @@ enum CLI {
         case "memory": await memory(options)
         case "cpu": await cpu(options)
         case "processes": await processes(options)
+        case "sessions": await sessions(options)
         case "disk": disk(options)
         default:
             fail("Onbekende opdracht: \(options.command)")
@@ -91,7 +93,7 @@ enum CLI {
     struct Part {
         let name: String
         let directory: String?
-        let session: ClaudeSession?
+        let session: AgentSession?
         let processes: [ProcessRow]
         var memory: UInt64 { processes.reduce(0) { $0 + $1.memory } }
         var cpu: Double { processes.reduce(0) { $0 + $1.cpu } }
@@ -106,8 +108,8 @@ enum CLI {
     }
 
     /// Werkmap en sessie in één kolom: "~/Code/CAS · sessie Labrapport".
-    static func place(_ directory: String?, _ session: ClaudeSession?) -> String {
-        [directory.map(home), session.map { "sessie \($0.title)" }].compactMap { $0 }.joined(separator: " · ")
+    static func place(_ directory: String?, _ session: AgentSession?) -> String {
+        [directory.map(home), session.map { "\($0.agent.name): \($0.title)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func directory(_ process: ProcessRow) -> String? {
@@ -240,6 +242,24 @@ enum CLI {
         printApps(apps, snapshot: snapshot, partsPerApp: nil, processDetails: true)
     }
 
+    static func sessions(_ options: Options) async {
+        let snapshot = await measure(options.seconds)
+        var groups = snapshot.sessionGroups.sorted { ($0.memory, $0.cpu) > ($1.memory, $1.cpu) }
+        if let search = options.search { groups = groups.compactMap { narrow($0, to: search) } }
+        if let limit = options.limit { groups = Array(groups.prefix(limit)) }
+        if options.json {
+            output(ProcessesJSON(date: snapshot.date, apps: groups.map { AppJSON($0, cores: snapshot.cpu.coreCount, withProcesses: true) }))
+            return
+        }
+        print("\(header(snapshot.date))\n")
+        if groups.isEmpty {
+            print("Geen processen van Claude-sessies of Codex-gesprekken gevonden.")
+            return
+        }
+        print("Per sessie: alles wat een Claude-sessie of Codex-gesprek gestart heeft\n")
+        printApps(groups, snapshot: snapshot, partsPerApp: nil, processDetails: false)
+    }
+
     static func disk(_ options: Options) {
         var scan = DiskScanner.loadCache()
         if options.rescan || scan == nil {
@@ -305,7 +325,7 @@ enum CLI {
                         let started = process.started.map { "gestart \(when($0))" } ?? ""
                         print("      pid \(process.pid)  \(Fmt.memory(process.memory))  \(Fmt.cores(process.cpu)) kernen  \(started)")
                         if let directory = directory(process) { print("        werkmap:  \(home(directory))") }
-                        if let session = process.session { print("        sessie:   \(session.title)\(session.id.map { " (\($0))" } ?? "")") }
+                        if let session = process.session { print("        sessie:   \(session.agent.name) · \(session.title)\(session.id.map { " (\($0))" } ?? "")") }
                         print("        opdracht: \(home(process.command ?? process.path))")
                     }
                 }
@@ -557,10 +577,12 @@ struct ProcessesJSON: Encodable {
 }
 
 struct SessionJSON: Encodable {
+    let agent: Agent
     let id: String?
     let title: String
 
-    init(_ session: ClaudeSession) {
+    init(_ session: AgentSession) {
+        agent = session.agent
         id = session.id
         title = session.title
     }

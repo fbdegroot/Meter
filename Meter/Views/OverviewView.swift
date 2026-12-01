@@ -6,6 +6,9 @@ struct OverviewView: View {
     let search: String
     @Environment(Monitor.self) private var monitor
     @Environment(DiskModel.self) private var disk
+    /// De apps die bij de vorige meting in de lijst stonden.
+    @State private var shown: Set<String> = []
+    @AppStorage("costMode") private var costMode: CostMode = .app
 
     var body: some View {
         if let snapshot = monitor.snapshot {
@@ -38,7 +41,9 @@ struct OverviewView: View {
                     .buttonStyle(.plain)
                 }
 
-                CostTable(groups: costRows(snapshot), totalCores: cores, totalMemory: snapshot.memory.total, unattributedCores: snapshot.unattributedCores)
+                CostTable(groups: costRows(snapshot), totalCores: cores, totalMemory: snapshot.memory.total,
+                          unattributedCores: snapshot.unattributedCores, mode: $costMode)
+                    .onChange(of: snapshot.date) { shown = Set(costRows(snapshot).prefix(8).map(\.id)) }
             }
         } else {
             ProgressView("Eerste meting…")
@@ -49,11 +54,18 @@ struct OverviewView: View {
     private func costRows(_ snapshot: Snapshot) -> [AppGroup] {
         let total = Double(max(snapshot.memory.total, 1))
         let cores = Double(snapshot.cpu.coreCount)
-        let filtered = snapshot.groups.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
-        // Allemaal, gesorteerd: de tabel toont de eerste acht en telt de rest op in één rij.
-        return filtered.sorted {
-            Double($0.memory) / total + $0.cpu / cores > Double($1.memory) / total + $1.cpu / cores
+        let source = costMode == .app ? snapshot.groups : snapshot.sessionGroups
+        let filtered = source.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+        // CPU gemiddeld over een minuut, en een voorsprong voor wat al in de lijst stond: anders wisselen apps rond
+        // de achtste plaats elke twee seconden, en verdwijnt een opengeklapte rij met ze mee.
+        func score(_ group: AppGroup) -> Double {
+            // Het gemiddelde over een minuut is er per app; per sessie geldt het moment zelf.
+            let cpu = costMode == .app ? (monitor.averageShare(of: group.name) ?? group.cpu / cores) : group.cpu / cores
+            let base = Double(group.memory) / total + cpu
+            return shown.contains(group.id) ? base * 1.3 : base
         }
+        // Allemaal, gesorteerd: de tabel toont de eerste acht en telt de rest op in één rij.
+        return filtered.sorted { score($0) > score($1) }
     }
 }
 
@@ -188,6 +200,7 @@ struct CostTable: View {
     let totalCores: Int
     let totalMemory: UInt64
     let unattributedCores: Double
+    @Binding var mode: CostMode
     @State private var expanded = Set<String>()
 
     /// Processen van één app, samengenomen per naam en werkmap.
@@ -195,7 +208,7 @@ struct CostTable: View {
         let id: String
         let name: String
         let directory: String?
-        let session: ClaudeSession?
+        let session: AgentSession?
         let count: Int
         let memory: UInt64
         let cpu: Double
@@ -218,20 +231,36 @@ struct CostTable: View {
                 cpu: processes.reduce(0) { $0 + $1.cpu }
             )
         }
-        .sorted { $0.memory + UInt64($0.cpu * 1e9) > $1.memory + UInt64($1.cpu * 1e9) }
+        // Op geheugen: dat verandert langzaam, dus de rijen springen niet heen en weer.
+        .sorted { ($0.memory, $0.id) > ($1.memory, $1.id) }
     }
 
     var body: some View {
         // Balken op een vaste schaal: vol is al het geheugen of de hele CPU, niet de grootste in de lijst.
         let maxMemory = Double(max(totalMemory, 1)); let maxCPU = Double(max(totalCores, 1))
         VStack(spacing: 0) {
-            CardTitle(title: "Wat het meest kost", detail: "Per app, alle hulpprocessen opgeteld. Klik op een app om hem uit te splitsen.")
+            HStack(alignment: .center, spacing: 12) {
+                Text("Wat het meest kost").font(.system(size: 15, weight: .semibold))
+                Picker("Groeperen", selection: $mode) {
+                    ForEach(CostMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer(minLength: 12)
+                Text(mode == .app
+                     ? "Alle hulpprocessen opgeteld. Klik op een app om hem uit te splitsen."
+                     : "Alles wat een Claude-sessie of Codex-gesprek startte. Klik om de processen te zien.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
                 .padding(.bottom, 10)
             HStack(spacing: 16) {
-                Text("App").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Claude-sessie").frame(width: Self.sessionWidth, alignment: .leading)
+                Text(mode == .app ? "App" : "Sessie").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Sessie").frame(width: Self.sessionWidth, alignment: .leading)
                 Text("Processen").frame(width: 80, alignment: .trailing)
                 Text("Geheugen, deel van \(Fmt.memory(totalMemory))").frame(width: 190, alignment: .leading)
                 Text("CPU, deel van je Mac").frame(width: 190, alignment: .leading)
@@ -332,8 +361,8 @@ struct CostTable: View {
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .frame(width: 18)
-                        Text("Alle andere apps").fontWeight(.semibold).lineLimit(1).layoutPriority(1)
-                        Text("\(rest.count) apps, samen")
+                        Text(mode == .app ? "Alle andere apps" : "Alle andere sessies").fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                        Text(mode == .app ? "\(rest.count) apps, samen" : "\(rest.count) sessies, samen")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -353,7 +382,7 @@ struct CostTable: View {
                 .padding(.horizontal, 20)
                 .frame(height: 34)
             }
-            if unattributedCores >= 0.3 {
+            if mode == .app, unattributedCores >= 0.3 {
                 Rectangle().fill(Palette.divider).frame(height: 1)
                 HStack(spacing: 16) {
                     HStack(spacing: 8) {
@@ -390,7 +419,7 @@ struct CostTable: View {
 
     /// Eén sessie als klikbare naam; meerdere als aantal.
     @ViewBuilder
-    private func sessionCell(_ sessions: Set<ClaudeSession>) -> some View {
+    private func sessionCell(_ sessions: Set<AgentSession>) -> some View {
         Group {
             if sessions.count == 1, let session = sessions.first {
                 SessionBadge(session: session)
@@ -452,24 +481,44 @@ extension MemorySnapshot {
     }
 }
 
-/// De Claude-sessie die een proces startte; klik opent hem in de Claude-app.
+/// De sessie van Claude of Codex die een proces startte; bij Claude opent een klik hem in de app.
 struct SessionBadge: View {
-    let session: ClaudeSession
+    let session: AgentSession
 
     var body: some View {
         if let link = session.link {
             Link(destination: link) { label }
                 .buttonStyle(.plain)
-                .help("Gestart door de Claude-sessie \"\(session.title)\". Klik om hem te openen.")
+                .help("Gestart door de \(session.agent.name)-sessie \"\(session.title)\". Klik om hem te openen.")
         } else {
-            label.help("Gestart door \(session.title)")
+            label.help("Gestart door het \(session.agent.name)-gesprek \"\(session.title)\"")
         }
     }
 
     private var label: some View {
-        Label(session.title, systemImage: "bubble.left")
-            .font(.system(size: 12))
-            .foregroundStyle(Palette.blue)
-            .lineLimit(1)
+        HStack(spacing: 5) {
+            AgentIcon(agent: session.agent, size: 14)
+            Text(session.title)
+                .foregroundStyle(Palette.blue)
+                .lineLimit(1)
+        }
+        .font(.system(size: 12))
+    }
+}
+
+/// Het echte icoon van de app achter een sessie: Claude (oranje) of ChatGPT, uit de geïnstalleerde app.
+struct AgentIcon: View {
+    let agent: Agent
+    var size: CGFloat = 14
+
+    static func appPath(for agent: Agent) -> String {
+        let candidates = agent == .claude
+            ? ["/Applications/Claude.app"]
+            : ["/Applications/ChatGPT.app", "/Applications/Codex.app"]
+        return candidates.first { FileManager.default.fileExists(atPath: $0) } ?? candidates[0]
+    }
+
+    var body: some View {
+        AppIcon(path: Self.appPath(for: agent), size: size)
     }
 }

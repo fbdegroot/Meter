@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SQLite3
 
 private let taskSelf = mach_task_self_
 
@@ -48,7 +49,7 @@ struct ProcessRow: Sendable, Identifiable, Hashable {
     let workingDirectory: String?
     let started: Date?
     /// De Claude-sessie die dit proces (via zijn ouders) gestart heeft.
-    let session: ClaudeSession?
+    let session: AgentSession?
     let memory: UInt64
     /// Aantal kernen: 1,0 is één volle kern.
     let cpu: Double
@@ -56,13 +57,29 @@ struct ProcessRow: Sendable, Identifiable, Hashable {
     var id: Int32 { pid }
 }
 
-struct ClaudeSession: Sendable, Hashable {
-    /// `local_…` bij een sessie uit de Claude-app; leeg bij Claude Code in een terminal.
+enum Agent: String, Sendable, Hashable, Codable {
+    case claude, codex
+
+    var name: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        }
+    }
+}
+
+/// Het gesprek met een AI-agent (Claude of Codex) dat een proces gestart heeft.
+struct AgentSession: Sendable, Hashable {
+    let agent: Agent
+    /// Claude: `local_…` bij een sessie uit de Claude-app, leeg in een terminal. Codex: het id van het gesprek.
     let id: String?
     let title: String
 
-    /// Opent de sessie in de Claude-app.
-    var link: URL? { id.flatMap { URL(string: "claude://claude.ai/epitaxy/\($0)") } }
+    /// Opent de sessie in de Claude-app. Voor Codex is geen adres bekend.
+    var link: URL? {
+        guard agent == .claude, let id, id.hasPrefix("local_") else { return nil }
+        return URL(string: "claude://claude.ai/epitaxy/\(id)")
+    }
 }
 
 struct AppGroup: Sendable, Identifiable {
@@ -95,6 +112,12 @@ struct AppGroup: Sendable, Identifiable {
     }
 }
 
+/// Hoe de lijst "wat het meest kost" groepeert.
+enum CostMode: String, CaseIterable, Sendable {
+    case app = "Per app"
+    case session = "Per sessie"
+}
+
 struct Snapshot: Sendable {
     let date: Date
     let memory: MemorySnapshot
@@ -102,6 +125,18 @@ struct Snapshot: Sendable {
     let groups: [AppGroup]
 
     var processCount: Int { groups.reduce(0) { $0 + $1.processes.count } }
+
+    /// Alles wat een Claude-sessie of Codex-gesprek gestart heeft, per sessie opgeteld.
+    var sessionGroups: [AppGroup] {
+        var result: [String: AppGroup] = [:]
+        for process in groups.flatMap(\.processes) {
+            guard let session = process.session else { continue }
+            let key = "session-\(session.agent.rawValue)-\(session.id ?? session.title)"
+            let icon = session.agent == .claude ? "/Applications/Claude.app" : "/Applications/ChatGPT.app"
+            result[key, default: AppGroup(id: key, name: session.title, iconPath: icon, bundlePath: nil)].add(process)
+        }
+        return Array(result.values)
+    }
 
     /// CPU in kernen die bij geen zichtbaar proces hoort: de kernel, en processen die begonnen en
     /// stopten tussen twee metingen. Zo telt de lijst op tot het totaal.
@@ -126,7 +161,13 @@ actor Sampler {
     /// Per `claude`-proces: sessie-id en naam uit zijn omgeving.
     private var sessionIDs: [Int32: (String?, String?)] = [:]
     private var sessionTitles: [String: String] = [:]
+    private var terminalSessions: [Int32: AgentSession] = [:]
     private var lastTitleScan = Date.distantPast
+    private var codexThreads: [String: CodexThread] = [:]
+    private var codexOpenThreads: [Int32: (at: Date, threads: [(id: String, path: String)])] = [:]
+    /// Per proces dat `codex` startte: het gesprek (leeg als het niet te vinden was). Eén keer bepalen is genoeg.
+    private var codexCommandThreads: [Int32: String] = [:]
+    private var lastCodexScan = Date.distantPast
 
     func sample() -> Snapshot {
         let now = Date()
@@ -238,6 +279,8 @@ actor Sampler {
         }.map(\.pid))
         let parents = Dictionary(rows.map { ($0.pid, $0.parent) }, uniquingKeysWith: { first, _ in first })
         let claudes = Set(rows.filter { ($0.path as NSString).lastPathComponent == "claude" }.map(\.pid))
+        let codexes = Set(rows.filter { ($0.path as NSString).lastPathComponent == "codex" }.map(\.pid))
+        let paths = Dictionary(rows.map { ($0.pid, $0.path) }, uniquingKeysWith: { first, _ in first })
         refreshSessionTitles(now: now)
 
         for fields in rows {
@@ -265,7 +308,7 @@ actor Sampler {
                 command: command,
                 workingDirectory: details.workingDirectory,
                 started: details.started,
-                session: owningSession(fields.pid, parents: parents, claudes: claudes),
+                session: owningSession(fields.pid, parents: parents, paths: paths, claudes: claudes, codexes: codexes),
                 memory: footprint(fields.pid) ?? fields.rss * 1024,
                 cpu: cpu
             )
@@ -281,33 +324,219 @@ actor Sampler {
         commandCache = commandCache.filter { times[$0.key] != nil }
         detailsCache = detailsCache.filter { times[$0.key] != nil }
         sessionIDs = sessionIDs.filter { times[$0.key] != nil }
+        terminalSessions = terminalSessions.filter { times[$0.key] != nil }
+        codexOpenThreads = codexOpenThreads.filter { times[$0.key] != nil }
+        codexCommandThreads = codexCommandThreads.filter { times[$0.key] != nil }
         return groups.values.sorted { $0.memory > $1.memory }
     }
 
     // MARK: Claude-sessies
 
-    /// Loopt de ouders af tot een `claude`-proces; dat proces weet in zijn omgeving bij welke sessie het hoort.
-    private func owningSession(_ pid: Int32, parents: [Int32: Int32], claudes: Set<Int32>) -> ClaudeSession? {
+    /// Loopt de ouders af tot een `claude`- of `codex`-proces. Een `claude`-proces weet in zijn omgeving bij welke
+    /// sessie het hoort; bij Codex bepaalt de werkmap welk van de open gesprekken het is.
+    private func owningSession(_ pid: Int32, parents: [Int32: Int32], paths: [Int32: String],
+                               claudes: Set<Int32>, codexes: Set<Int32>) -> AgentSession? {
         var current = pid
+        var child = pid
+        var directory: String?
         for _ in 0..<40 {
             if claudes.contains(current) { return session(ofClaude: current) }
+            if codexes.contains(current) {
+                // `codex app-server` zelf bedient alle gesprekken tegelijk en hoort bij geen enkel.
+                if current == pid { return nil }
+                // Hulpprogramma's uit de eigen app (node_repl, codex-code-mode-host in ChatGPT.app) zijn geen
+                // opdracht van een gesprek.
+                if let codexPath = paths[current], let range = codexPath.range(of: ".app/"),
+                   paths[child]?.hasPrefix(String(codexPath[..<range.upperBound])) == true { return nil }
+                return session(ofCodex: current, command: child, directory: directory)
+            }
+            if directory == nil, let known = details(for: current).workingDirectory, known != "/" { directory = known }
             guard let parent = parents[current], parent > 1 else { return nil }
+            child = current
             current = parent
         }
         return nil
     }
 
-    private func session(ofClaude pid: Int32) -> ClaudeSession {
+    private func session(ofClaude pid: Int32) -> AgentSession {
         if sessionIDs[pid] == nil {
             let environment = Sampler.environment(of: pid, keys: ["CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_SESSION_NAME"])
             sessionIDs[pid] = (environment["CLAUDE_CODE_HOST_SESSION_ID"], environment["CLAUDE_CODE_SESSION_NAME"])
         }
         let (id, name) = sessionIDs[pid] ?? (nil, nil)
-        guard let id else { return ClaudeSession(id: nil, title: name ?? "Claude Code in Terminal") }
+        guard let id else { return terminalSession(ofClaude: pid, name: name) }
         if sessionTitles[id] == nil, Date().timeIntervalSince(lastTitleScan) > 5 {
             scanSessionTitles()
         }
-        return ClaudeSession(id: id, title: sessionTitles[id] ?? name ?? id)
+        return AgentSession(agent: .claude, id: id, title: sessionTitles[id] ?? name ?? id)
+    }
+
+    // MARK: Codex-gesprekken
+
+    struct CodexThread: Sendable {
+        let id: String
+        let cwd: String
+        let title: String
+        let updated: Int64
+    }
+
+    /// Codex start opdrachten met een lege omgeving, dus het proces zelf noemt zijn gesprek niet. Wel schrijft
+    /// Codex elke opdracht in het log van het gesprek vóórdat hij hem start, en heeft `codex` die logs open.
+    /// Het gesprek is daarom het open gesprek met een aanroep van precies dit commando, vlak voor de starttijd
+    /// van het proces dat `codex` startte. Lukt dat niet (het log is te oud), dan beslist de werkmap.
+    private func session(ofCodex pid: Int32, command child: Int32, directory: String?) -> AgentSession? {
+        let open = openCodexThreads(of: pid)
+        if open.contains(where: { codexThreads[$0.id] == nil }), Date().timeIntervalSince(lastCodexScan) > 5 {
+            codexThreads = Sampler.readCodexThreads()
+            lastCodexScan = Date()
+        }
+        if codexCommandThreads[child] == nil {
+            codexCommandThreads[child] = Sampler.threadStarting(child, among: open) ?? ""
+        }
+        if let id = codexCommandThreads[child], !id.isEmpty, let thread = codexThreads[id] {
+            return AgentSession(agent: .codex, id: id, title: thread.title.isEmpty ? "Codex-gesprek" : thread.title)
+        }
+
+        let candidates = open.compactMap { codexThreads[$0.id] }
+        let fitting = directory.map { directory in
+            candidates.filter { directory == $0.cwd || directory.hasPrefix($0.cwd + "/") }
+        } ?? []
+        let best = fitting.max { ($0.cwd.count, $0.updated) < ($1.cwd.count, $1.updated) }
+            ?? (candidates.count == 1 ? candidates[0] : nil)
+        // Geen gesprek dat past: liever niets dan een gok.
+        guard let best else { return nil }
+        return AgentSession(agent: .codex, id: best.id, title: best.title.isEmpty ? "Codex-gesprek" : best.title)
+    }
+
+    /// De gesprekken waarvan dit `codex`-proces het log open heeft, met het pad van dat log; tien seconden geldig.
+    private func openCodexThreads(of pid: Int32) -> [(id: String, path: String)] {
+        if let cached = codexOpenThreads[pid], Date().timeIntervalSince(cached.at) < 10 { return cached.threads }
+        let output = Sampler.run("/usr/sbin/lsof", ["-p", String(pid), "-Fn"], timeout: 5)
+        let threads = output.split(separator: "\n").compactMap { line -> (id: String, path: String)? in
+            guard line.hasPrefix("n"), line.contains("/.codex/sessions/"), line.hasSuffix(".jsonl") else { return nil }
+            // rollout-<tijd>-<gesprek-id>.jsonl; het id is een uuid van 36 tekens.
+            let path = String(line.dropFirst())
+            let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            return stem.count > 36 ? (String(stem.suffix(36)), path) : nil
+        }
+        codexOpenThreads[pid] = (Date(), threads)
+        return threads
+    }
+
+    /// Het gesprek dat dit proces startte: de laatste aanroep met dit commando, hooguit een kwartier vóór de start.
+    static func threadStarting(_ pid: Int32, among open: [(id: String, path: String)]) -> String? {
+        guard let started = startTime(pid) else { return nil }
+        var arguments = run("/bin/ps", ["-o", "args=", "-p", String(pid)]).trimmingCharacters(in: .whitespacesAndNewlines)
+        for shell in ["/bin/zsh -lc ", "/bin/zsh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c "] where arguments.hasPrefix(shell) {
+            arguments = String(arguments.dropFirst(shell.count))
+        }
+        let needle = String(squash(arguments).prefix(60))
+        guard !needle.isEmpty else { return nil }
+
+        var best: (id: String, gap: TimeInterval)?
+        for thread in open {
+            for call in toolCalls(in: thread.path) where call.text.contains(needle) {
+                let gap = started.timeIntervalSince(call.date)
+                guard gap > -2, gap < 900 else { continue }
+                if best == nil || gap < best!.gap { best = (thread.id, gap) }
+            }
+        }
+        return best?.id
+    }
+
+    /// De aanroepen van gereedschap in het laatste stuk van een gesprekslog, met tijd en tekst.
+    static func toolCalls(in path: String) -> [(date: Date, text: String)] {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 1_000_000 ? size - 1_000_000 : 0)
+        guard let data = try? handle.readToEnd() else { return [] }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var calls: [(Date, String)] = []
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  object["type"] as? String == "response_item",
+                  let payload = object["payload"] as? [String: Any],
+                  let kind = payload["type"] as? String,
+                  ["custom_tool_call", "function_call", "local_shell_call"].contains(kind),
+                  let stamp = object["timestamp"] as? String,
+                  let date = formatter.date(from: stamp) else { continue }
+            let body = payload["input"] ?? payload["arguments"] ?? payload["action"] ?? ""
+            calls.append((date, squash(String(describing: body))))
+        }
+        return calls
+    }
+
+    /// Zonder aanhalingstekens, backslashes en dubbele spaties, zodat een commando en zijn JSON-vorm gelijk zijn.
+    static func squash(_ text: String) -> String {
+        text.filter { $0 != "\"" && $0 != "\\" && $0 != "'" }
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Starttijd tot op de microseconde; alleen voor je eigen processen.
+    static func startTime(_ pid: Int32) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1_000_000)
+    }
+
+    /// Alle niet-gearchiveerde gesprekken uit de database van Codex (`~/.codex/state_<n>.sqlite`).
+    static func readCodexThreads() -> [String: CodexThread] {
+        let folder = NSHomeDirectory() + "/.codex"
+        guard let file = (try? FileManager.default.contentsOfDirectory(atPath: folder))?
+            .filter({ $0.hasPrefix("state_") && $0.hasSuffix(".sqlite") })
+            .sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending })
+            .last else { return [:] }
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(folder + "/" + file, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(database)
+            return [:]
+        }
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "select id, cwd, title, updated_at from threads where archived = 0",
+                                 -1, &statement, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        var result: [String: CodexThread] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            func text(_ column: Int32) -> String {
+                sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+            }
+            let id = text(0)
+            result[id] = CodexThread(id: id, cwd: text(1), title: text(2), updated: sqlite3_column_int64(statement, 3))
+        }
+        return result
+    }
+
+    /// Claude buiten de app: de opdrachtregel zegt wat het is. `claude -p --name "Prod-fout: …"` heet zo,
+    /// `claude remote-control` is de server voor nieuwe sessies vanaf de telefoon, en de rest heet naar zijn map.
+    private func terminalSession(ofClaude pid: Int32, name: String?) -> AgentSession {
+        if let cached = terminalSessions[pid] { return cached }
+        let arguments = Sampler.run("/bin/ps", ["-o", "args=", "-p", String(pid)])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder = details(for: pid).workingDirectory
+            .map { ($0 as NSString).lastPathComponent } ?? ""
+        func value(after flag: String) -> String? {
+            guard let range = arguments.range(of: flag + " ") else { return nil }
+            let rest = arguments[range.upperBound...]
+            // Een naam loopt tot de volgende optie.
+            let end = rest.range(of: " --")?.lowerBound ?? rest.endIndex
+            let text = rest[..<end].trimmingCharacters(in: .whitespaces)
+            return text.isEmpty ? nil : text
+        }
+        let title: String
+        if let explicit = name ?? value(after: "--name") {
+            title = explicit
+        } else if arguments.contains(" remote-control") {
+            title = "Remote Control · \(folder)"
+        } else {
+            title = "Claude Code in Terminal · \(folder)"
+        }
+        let session = AgentSession(agent: .claude, id: value(after: "--session-id") ?? "terminal-\(pid)", title: title)
+        terminalSessions[pid] = session
+        return session
     }
 
     /// Titels veranderen (de app geeft een sessie later een naam); eens per minuut opnieuw lezen is genoeg.

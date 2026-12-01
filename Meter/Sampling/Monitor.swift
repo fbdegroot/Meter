@@ -62,6 +62,15 @@ final class Monitor {
         }
     }
 
+    /// Gemiddeld deel van de Mac dat een app de laatste `seconds` seconden gebruikte. Rustiger dan het moment zelf,
+    /// zodat lijsten niet elke twee seconden van volgorde wisselen.
+    func averageShare(of app: String, lastSeconds seconds: TimeInterval = 60) -> Double? {
+        let cutoff = Date().addingTimeInterval(-seconds)
+        let window = recent.filter { $0.date >= cutoff }
+        guard !window.isEmpty else { return nil }
+        return window.reduce(0) { $0 + ($1.apps[app] ?? 0) } / Double(window.count)
+    }
+
     /// Gemiddeld CPU-gebruik over de laatste `seconds` seconden.
     func averageCPU(lastSeconds seconds: TimeInterval) -> Double {
         let cutoff = Date().addingTimeInterval(-seconds)

@@ -18,6 +18,7 @@ struct ProcessNode: Identifiable {
     var workingDirectory = ""
     var session = ""
     var sessionLink: URL?
+    var agent: Agent?
     var detail = ""
     var children: [ProcessNode]?
 }
@@ -83,10 +84,13 @@ struct ProcessesView: View {
                     }
                     .width(min: 120, ideal: 220)
                     TableColumn("Sessie", value: \.session) { node in
-                        Text(node.session)
-                            .foregroundStyle(node.sessionLink == nil ? .secondary : Palette.blue)
-                            .lineLimit(1)
-                            .help(node.session)
+                        HStack(spacing: 5) {
+                            if let agent = node.agent { AgentIcon(agent: agent, size: 13) }
+                            Text(node.session)
+                                .foregroundStyle(node.sessionLink == nil ? .secondary : Palette.blue)
+                                .lineLimit(1)
+                        }
+                        .help(node.session)
                     }
                     .width(min: 100, ideal: 180)
                     TableColumn("Wat draait er", value: \.detail) { node in
@@ -203,6 +207,7 @@ struct ProcessesView: View {
                 workingDirectory: sharedDirectory(group.processes),
                 session: sharedSession(group.processes).title,
                 sessionLink: sharedSession(group.processes).link,
+                agent: sharedSession(group.processes).agent,
                 detail: group.summary ?? (group.processes.count == 1 ? (group.processes[0].command ?? group.processes[0].path).abbreviatingHome : ""),
                 children: group.processes.count == 1 ? children : children.sorted(using: sortOrder)
             )
@@ -223,6 +228,7 @@ struct ProcessesView: View {
             workingDirectory: sharedDirectory(processes),
             session: sharedSession(processes).title,
             sessionLink: sharedSession(processes).link,
+            agent: sharedSession(processes).agent,
             detail: "\(processes.count) processen",
             children: processes.map { processNode($0, byPid: byPid) }.sorted(using: sortOrder)
         )
@@ -255,6 +261,7 @@ struct ProcessesView: View {
             workingDirectory: directory?.abbreviatingHome ?? "",
             session: process.session?.title ?? "",
             sessionLink: process.session?.link,
+            agent: process.session?.agent,
             detail: (process.command ?? process.path).abbreviatingHome,
             children: info.map { key, value in
                 ProcessNode(id: "info-\(process.pid)-\(key)", kind: .info, name: key, sessionLink: key == "Sessie" ? process.session?.link : nil, detail: value)
@@ -263,12 +270,12 @@ struct ProcessesView: View {
     }
 
     /// De Claude-sessie die alle processen delen.
-    private func sharedSession(_ processes: [ProcessRow]) -> (title: String, link: URL?) {
+    private func sharedSession(_ processes: [ProcessRow]) -> (title: String, link: URL?, agent: Agent?) {
         let sessions = Set(processes.compactMap(\.session))
         switch sessions.count {
-        case 0: return ("", nil)
-        case 1: return (sessions.first!.title, sessions.first!.link)
-        default: return ("\(sessions.count) verschillende", nil)
+        case 0: return ("", nil, nil)
+        case 1: return (sessions.first!.title, sessions.first!.link, sessions.first!.agent)
+        default: return ("\(sessions.count) verschillende", nil, nil)
         }
     }
 
