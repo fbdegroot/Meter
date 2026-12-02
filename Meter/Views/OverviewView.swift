@@ -173,12 +173,14 @@ struct DiskCard: View {
             CardHeader(title: "Schijfruimte", level: status.level, status: status.label)
             BigNumber(value: Fmt.disk(volume.available), detail: "vrij van \(Fmt.disk(volume.total))")
             if disk.scan != nil {
-                StackedBar(segments: DiskGroup.allCases.map {
+                // De drie grootste soorten; de rest past niet op de kaart.
+                let buckets = DiskBucket.allCases.filter { disk.total(of: $0) > 0 }
+                StackedBar(segments: buckets.map {
                     Segment(id: $0.rawValue, value: Double(disk.total(of: $0)), color: $0.color)
                 } + [Segment(id: "free", value: Double(volume.available), color: Palette.free)])
                 VStack(spacing: 3) {
-                    ForEach(DiskGroup.allCases, id: \.self) { group in
-                        LegendRow(color: group.color, name: group.title, value: Fmt.disk(disk.total(of: group)))
+                    ForEach(buckets.sorted { disk.total(of: $0) > disk.total(of: $1) }.prefix(3), id: \.self) { bucket in
+                        LegendRow(color: bucket.color, name: bucket.title, value: Fmt.disk(disk.total(of: bucket)))
                     }
                 }
             } else {
@@ -446,16 +448,6 @@ struct BarCell: View {
         HStack(spacing: 10) {
             Text(value).frame(width: 62, alignment: .leading)
             MeterBar(fraction: fraction, color: color)
-        }
-    }
-}
-
-extension DiskGroup {
-    var color: Color {
-        switch self {
-        case .development: Palette.navy
-        case .files: Color.adaptive(0x5E6880, 0x7E89A3)
-        case .system: Color.adaptive(0xA4ABBA, 0x4E5465)
         }
     }
 }

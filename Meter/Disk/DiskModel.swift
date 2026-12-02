@@ -66,6 +66,37 @@ final class DiskModel {
         scan?.cleanup.filter { $0.category == category }.reduce(0) { $0 + $1.bytes } ?? 0
     }
 
+    func categories(in bucket: DiskBucket) -> [DiskCategory] {
+        categories.filter { DiskBucket.of($0) == bucket }
+    }
+
+    func total(of bucket: DiskBucket) -> UInt64 {
+        categories(in: bucket).reduce(0) { $0 + $1.bytes }
+    }
+
+    /// Het grootste in een soort: de grootste mappen, of de categorie zelf als die niet verder is uitgesplitst.
+    func biggest(in bucket: DiskBucket, limit: Int = 8) -> [DiskItem] {
+        var items: [DiskItem] = []
+        for category in categories(in: bucket) {
+            let roots = DiskScanner.paths(for: category.key)
+            let folders = folders(for: category.key)
+            if category.key == "system" || folders.count <= 1 {
+                items.append(DiskItem(title: category.key == "system" ? "Systeemdata" : category.name,
+                                      location: roots.first.map { ($0 as NSString).deletingLastPathComponent.abbreviatingHome },
+                                      bytes: category.bytes, paths: roots))
+                continue
+            }
+            for folder in folders {
+                let isRoot = roots.contains(folder.path)
+                items.append(DiskItem(
+                    title: isRoot ? category.name : (folder.path as NSString).lastPathComponent,
+                    location: (folder.path as NSString).deletingLastPathComponent.abbreviatingHome,
+                    bytes: folder.bytes, paths: [folder.path]))
+            }
+        }
+        return Array(items.sorted { $0.bytes > $1.bytes }.prefix(limit))
+    }
+
     /// De grootste mappen in een categorie, groot naar klein.
     func folders(for key: String) -> [FolderSize] {
         scan?.folders?[key] ?? []
@@ -128,4 +159,14 @@ final class DiskModel {
             DispatchQueue.global(qos: .utility).async { continuation.resume(returning: work()) }
         }
     }
+}
+
+struct DiskItem: Identifiable {
+    let title: String
+    /// De map waar het in staat, zoals ~/Library/Developer.
+    let location: String?
+    let bytes: UInt64
+    let paths: [String]
+
+    var id: String { (paths.first ?? "") + title }
 }
