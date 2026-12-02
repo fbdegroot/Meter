@@ -11,6 +11,7 @@
 		14D04853C92DD39C53023E6E /* MeterApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBB3E5D93EFC25917B55262F /* MeterApp.swift */; };
 		220E7B3A23D4DBE10860567C /* DiskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800A570FA55734903F4E2F35 /* DiskView.swift */; };
 		2612CE369EBDB4FC9CF57999 /* CPUView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 814BF3DD4992BB29A4A3EF5F /* CPUView.swift */; };
+		2FED9BB9B75FCCD586DAE3F1 /* DiskAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = B44B88605B6E21A78BAD6DDF /* DiskAccess.swift */; };
 		3FCC04F1875A674569A93E9B /* DiskModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4C04AF64A570EA344DB1038 /* DiskModel.swift */; };
 		4B79B8F17F0F8D4AAB8BC420 /* DiskApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D4E7D9E5183DBDB40687765 /* DiskApps.swift */; };
 		4C2D11C31713A535914FD42A /* ProcessesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4680562DCBF44ACCEE57E533 /* ProcessesView.swift */; };
@@ -47,6 +48,7 @@
 		8177EDB403FBCE367D62542A /* DiskBucket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskBucket.swift; sourceTree = "<group>"; };
 		8722BA4D8D903C5D38AC85B2 /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapshots.swift; sourceTree = "<group>"; };
 		999F39123893232FA8A9363E /* MemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryView.swift; sourceTree = "<group>"; };
+		B44B88605B6E21A78BAD6DDF /* DiskAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskAccess.swift; sourceTree = "<group>"; };
 		CBB3E5D93EFC25917B55262F /* MeterApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeterApp.swift; sourceTree = "<group>"; };
 		E4C04AF64A570EA344DB1038 /* DiskModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskModel.swift; sourceTree = "<group>"; };
 		ED03DC9A55A791C664475392 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -77,6 +79,14 @@
 				3480A406B1E8C89C92160ED8 /* Theme.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		3AF0F647D23ED8BC545A1502 /* Access */ = {
+			isa = PBXGroup;
+			children = (
+				B44B88605B6E21A78BAD6DDF /* DiskAccess.swift */,
+			);
+			path = Access;
 			sourceTree = "<group>";
 		};
 		5198DFAC4CCB75B31892AC57 /* Sampling */ = {
@@ -139,6 +149,7 @@
 				1EC4E66B87537583060F9BF1 /* main.swift */,
 				CBB3E5D93EFC25917B55262F /* MeterApp.swift */,
 				474C20A38201CF9A30CC6F6D /* Updater.swift */,
+				3AF0F647D23ED8BC545A1502 /* Access */,
 				F1FD8783369188E5D8C8A344 /* CLI */,
 				D6A0D3AE308DFB5983587086 /* Debug */,
 				9609A210A0A613B43F44B730 /* Disk */,
@@ -227,6 +238,7 @@
 				B1DB38FCAB17B70A581ABB25 /* Assessment.swift in Sources */,
 				B5B9FF8BE5CCD103E88EA776 /* CLI.swift in Sources */,
 				2612CE369EBDB4FC9CF57999 /* CPUView.swift in Sources */,
+				2FED9BB9B75FCCD586DAE3F1 /* DiskAccess.swift in Sources */,
 				4B79B8F17F0F8D4AAB8BC420 /* DiskApps.swift in Sources */,
 				8F6E7666E37D2925A5FCC549 /* DiskBucket.swift in Sources */,
 				3FCC04F1875A674569A93E9B /* DiskModel.swift in Sources */,

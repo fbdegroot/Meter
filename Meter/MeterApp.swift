@@ -5,22 +5,39 @@ import SystemConfiguration
 struct MeterApp: App {
     @State private var monitor = Monitor()
     @State private var disk = DiskModel()
+    @State private var access = DiskAccess()
     private let updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+
+    private static var isSnapshotRun: Bool {
+        #if DEBUG
+        Snapshots.directory != nil
+        #else
+        false
+        #endif
+    }
 
     var body: some Scene {
         Window("Meter", id: "main") {
             ContentView()
                 .environment(monitor)
                 .environment(disk)
+                .disabled(!access.isGranted && !Self.isSnapshotRun)
+                .overlay {
+                    if !access.isGranted && !Self.isSnapshotRun { DiskAccessGate() }
+                }
                 .frame(minWidth: 1100, minHeight: 720)
                 .task {
                     monitor.start()
-                    disk.start()
                     #if DEBUG
                     if let directory = Snapshots.directory {
+                        disk.start()
                         await Snapshots.run(monitor: monitor, disk: disk, into: directory)
+                        return
                     }
                     #endif
+                    // Pas tellen met het recht; anders vraagt macOS voor elke beschermde map apart.
+                    await access.waitUntilGranted()
+                    disk.start()
                 }
         }
         .defaultSize(width: 1280, height: 860)
