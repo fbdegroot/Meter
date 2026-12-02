@@ -181,6 +181,7 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					B624E3103DAA7E302DC2F0CD = {
+						DevelopmentTeam = 9U32932L68;
 						ProvisioningStyle = Manual;
 					};
 				};
@@ -314,10 +315,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 5;
+				DEVELOPMENT_TEAM = 9U32932L68;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;

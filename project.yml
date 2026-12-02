@@ -45,10 +45,7 @@ targets:
         SWIFT_STRICT_CONCURRENCY: complete
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Manual
-      configs:
-        Debug:
-          CODE_SIGN_IDENTITY: "-"
-        # Release wordt met de Developer ID ondertekend en daarna door Apple genotariseerd (Releases/release.sh).
-        Release:
-          CODE_SIGN_IDENTITY: "Developer ID Application"
-          DEVELOPMENT_TEAM: 9U32932L68
+        # Ook Debug met de Developer ID: ad hoc ondertekend is elke build voor macOS een nieuwe app, en vraagt
+        # hij opnieuw toestemming voor elke beschermde map. Release wordt daarna ook genotariseerd (Releases/release.sh).
+        CODE_SIGN_IDENTITY: "Developer ID Application"
+        DEVELOPMENT_TEAM: 9U32932L68
