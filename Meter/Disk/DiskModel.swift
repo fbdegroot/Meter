@@ -10,12 +10,17 @@ final class DiskModel {
     private(set) var isScanning = false
     private(set) var scannedBytes: UInt64 = 0
     private(set) var message: String?
+    /// Per app de app zelf plus zijn gegevens, groot naar klein.
+    private(set) var apps: [AppUsage] = []
+    /// Mappen in ~/Library die bij geen geïnstalleerde app horen.
+    private(set) var unmatchedData: [FolderSize] = []
 
     func start() {
         volume = DiskScanner.volume()
         scan = DiskScanner.loadCache()
+        updateApps()
         // Een telling van vóór de mappenlijst (02-12-2026) mist de grootste mappen per categorie.
-        if let scan, scan.folders != nil, scan.date > Date().addingTimeInterval(-6 * 3600) { return }
+        if let scan, scan.folders != nil, scan.owners != nil, scan.date > Date().addingTimeInterval(-6 * 3600) { return }
         rescan()
     }
 
@@ -40,6 +45,7 @@ final class DiskModel {
             DiskScanner.saveCache(result)
             guard let self else { return }
             self.scan = result
+            self.updateApps()
             self.volume = DiskScanner.volume()
             self.isScanning = false
         }
@@ -151,6 +157,17 @@ final class DiskModel {
     }
 
     func dismissMessage() { message = nil }
+
+    private func updateApps() {
+        guard let owners = scan?.owners else {
+            apps = []
+            unmatchedData = []
+            return
+        }
+        let usage = DiskApps.usage(owners: owners, apps: DiskApps.installed())
+        apps = usage.apps
+        unmatchedData = usage.unmatched
+    }
 
     /// Blokkerend schijfwerk hoort niet op Swifts eigen threads: die zijn er maar zo veel als er kernen zijn,
     /// en dan staat de meting van geheugen en CPU stil tot het tellen klaar is.

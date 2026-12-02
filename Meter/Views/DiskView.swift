@@ -99,6 +99,8 @@ private struct UsageCard: View {
 
             if mode == .folders {
                 FolderList()
+            } else if mode == .apps {
+                AppList()
             } else {
             ForEach(buckets, id: \.self) { bucket in
                 Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 64)
@@ -165,8 +167,147 @@ private struct BucketRow: View {
 }
 
 enum DiskMode: String, CaseIterable {
-    case buckets = "Soorten"
-    case folders = "Mappen"
+    case buckets = "Per soort"
+    case apps = "Per app"
+    case folders = "Per pad"
+}
+
+/// Per app de app zelf plus wat hij in ~/Library bewaart. Opengeklapt de mappen met hun pad.
+private struct AppList: View {
+    @Environment(DiskModel.self) private var disk
+    @State private var expanded = Set<String>()
+    @State private var showAll = false
+
+    var body: some View {
+        let apps = disk.apps.filter { $0.bytes >= 100_000_000 }
+        let shown = showAll ? apps : Array(apps.prefix(15))
+        if disk.scan != nil, disk.scan?.owners == nil || disk.isScanning, disk.apps.isEmpty {
+            Text("Tel opnieuw om de ruimte per app te zien.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+        }
+        ForEach(shown) { app in
+            let isOpen = expanded.contains(app.id)
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 64)
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if isOpen { expanded.remove(app.id) } else { expanded.insert(app.id) }
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.iconPath))
+                        .resizable()
+                        .frame(width: 30, height: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name).font(.system(size: 13, weight: .semibold))
+                        Text(app.dataBytes >= 100_000_000
+                             ? "App \(Fmt.disk(app.appBytes)), gegevens \(Fmt.disk(app.dataBytes))"
+                             : "App \(Fmt.disk(app.appBytes))")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 16)
+                    Text(Fmt.disk(app.bytes)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .frame(width: 12)
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 50)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            if isOpen {
+                PathRows(rows: [FolderSize(path: app.path, bytes: app.appBytes)] + app.parts.filter { $0.bytes >= 10_000_000 })
+            }
+        }
+        if apps.count > shown.count {
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 64)
+            Button("Toon alle \(apps.count) apps") { withAnimation(.snappy(duration: 0.2)) { showAll = true } }
+                .buttonStyle(.link)
+                .font(.system(size: 12))
+                .padding(.leading, 64)
+                .frame(height: 40)
+        }
+        let unmatched = disk.unmatchedData.filter { $0.bytes >= 500_000_000 }
+        if !unmatched.isEmpty {
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 64)
+            let key = "__unmatched"
+            let isOpen = expanded.contains(key)
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if isOpen { expanded.remove(key) } else { expanded.insert(key) }
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "questionmark.folder")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Gegevens zonder app").font(.system(size: 13, weight: .semibold))
+                        Text("Mappen in Bibliotheek van apps die niet in Programma's staan, of van macOS zelf.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 16)
+                    Text(Fmt.disk(unmatched.reduce(0) { $0 + $1.bytes }))
+                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .frame(width: 12)
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 50)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            if isOpen { PathRows(rows: unmatched) }
+        }
+    }
+}
+
+/// Mappen met hun volledige pad, grootte en een knop om ze in Finder te zien.
+private struct PathRows: View {
+    let rows: [FolderSize]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(rows) { folder in
+                HStack(spacing: 12) {
+                    Text(folder.path.abbreviatingHome)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .textSelection(.enabled)
+                        .help(folder.path)
+                    Spacer(minLength: 12)
+                    Text(Fmt.disk(folder.bytes))
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .frame(width: 64, alignment: .trailing)
+                    Button("Toon") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)])
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12))
+                    .frame(width: 34, alignment: .trailing)
+                }
+                .frame(height: 28)
+            }
+        }
+        .padding(.leading, 64)
+        .padding(.trailing, 20)
+        .padding(.vertical, 4)
+        .background(Palette.track.opacity(0.35))
+    }
 }
 
 /// Voor wie de paden wil zien: elke categorie van de telling met haar map, opengeklapt de grootste mappen erin.
@@ -215,44 +356,20 @@ private struct FolderList: View {
             }
             .buttonStyle(.plain)
             if isOpen {
-                VStack(spacing: 0) {
-                    let folders = disk.folders(for: category.key)
-                    if folders.isEmpty {
-                        Text(category.key == "system"
-                             ? "macOS zelf, Time Machine-snapshots en mappen waar Meter niet in mag kijken."
-                             : "Geen map hierin is groter dan 100 MB.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 8)
-                    }
-                    ForEach(folders) { folder in
-                        HStack(spacing: 12) {
-                            Text(folder.path.abbreviatingHome)
-                                .font(.system(size: 12))
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                                .textSelection(.enabled)
-                                .help(folder.path)
-                            Spacer(minLength: 12)
-                            Text(Fmt.disk(folder.bytes))
-                                .font(.system(size: 12))
-                                .monospacedDigit()
-                                .frame(width: 64, alignment: .trailing)
-                            Button("Toon") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)])
-                            }
-                            .buttonStyle(.link)
-                            .font(.system(size: 12))
-                            .frame(width: 34, alignment: .trailing)
-                        }
-                        .frame(height: 28)
-                    }
+                let folders = disk.folders(for: category.key)
+                if folders.isEmpty {
+                    Text(category.key == "system"
+                         ? "macOS zelf, Time Machine-snapshots en mappen waar Meter niet in mag kijken."
+                         : "Geen map hierin is groter dan 100 MB.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 64)
+                        .padding(.vertical, 8)
+                        .background(Palette.track.opacity(0.35))
+                } else {
+                    PathRows(rows: folders)
                 }
-                .padding(.leading, 64)
-                .padding(.trailing, 20)
-                .padding(.vertical, 4)
-                .background(Palette.track.opacity(0.35))
             }
         }
         if !rest.isEmpty {

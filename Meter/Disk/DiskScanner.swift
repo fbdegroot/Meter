@@ -54,6 +54,9 @@ struct DiskScan: Codable, Sendable {
     var cleanup: [CleanupItem]
     /// Per categorie de grootste mappen daarbinnen. Ontbreekt in een telling van vóór 02-12-2026.
     var folders: [String: [FolderSize]]?
+    /// Per map die bij één app hoort (de app zelf, Application Support/<app>, Containers/<id> …) de grootte.
+    /// Ontbreekt in een telling van vóór 0.4.0.
+    var owners: [String: UInt64]?
 }
 
 struct VolumeInfo: Sendable {
@@ -75,8 +78,12 @@ final class ScanCounter: Sendable {
 private final class Totals: Sendable {
     let values = Mutex<[String: UInt64]>([:])
     let folders = Mutex<[String: [String: UInt64]]>([:])
+    let owners = Mutex<[String: UInt64]>([:])
 
-    func merge(_ other: (totals: [String: UInt64], folders: [String: [String: UInt64]])) {
+    func merge(_ other: (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64])) {
+        owners.withLock { owners in
+            for (key, value) in other.owners { owners[key, default: 0] += value }
+        }
         values.withLock { totals in
             for (key, value) in other.totals { totals[key, default: 0] += value }
         }
@@ -189,7 +196,8 @@ enum DiskScanner {
                 .prefix(12)
                 .filter { $0.bytes >= 100_000_000 }
         }.mapValues(Array.init)
-        return DiskScan(date: Date(), categories: categories, cleanup: cleanupItems(), folders: folders)
+        return DiskScan(date: Date(), categories: categories, cleanup: cleanupItems(), folders: folders,
+                        owners: totals.owners.withLock { $0 }.filter { $0.value >= 10_000_000 })
     }
 
     /// Losse startpunten zodat het scannen over alle kernen verdeeld kan worden.
@@ -226,24 +234,26 @@ enum DiskScanner {
         of root: String,
         prefixes: [(path: String, key: String)],
         counter: ScanCounter
-    ) -> (totals: [String: UInt64], folders: [String: [String: UInt64]]) {
+    ) -> (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64]) {
         func match(_ path: String) -> (path: String, key: String)? {
             prefixes.first { path == $0.path || path.hasPrefix($0.path + "/") }
         }
 
         var result: [String: UInt64] = [:]
         var folders: [String: [String: UInt64]] = [:]
+        var owners: [String: UInt64] = [:]
+        let h = home
         let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
         let rootURL = URL(fileURLWithPath: root)
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return (result, folders) }
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return (result, folders, owners) }
 
         guard isDirectory.boolValue else {
             if let values = try? rootURL.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
                let key = match(root)?.key {
                 result[key, default: 0] += UInt64(values.totalFileAllocatedSize ?? 0)
             }
-            return (result, folders)
+            return (result, folders, owners)
         }
 
         // Ligt er geen andere categorie binnen deze map, dan hoort alles erin bij dezelfde.
@@ -254,7 +264,7 @@ enum DiskScanner {
         }
         guard let enumerator = FileManager.default.enumerator(
             at: rootURL, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
-        ) else { return (result, folders) }
+        ) else { return (result, folders, owners) }
 
         var pending: UInt64 = 0
         while let url = enumerator.nextObject() as? URL {
@@ -264,6 +274,7 @@ enum DiskScanner {
             guard let category = fixed ?? match(path) else { continue }
             result[category.key, default: 0] += UInt64(size)
             folders[category.key, default: [:]][folder(of: path, base: category.path, key: category.key), default: 0] += UInt64(size)
+            if let owner = ownerFolder(of: path, home: h) { owners[owner, default: 0] += UInt64(size) }
             pending += UInt64(size)
             if pending > 250_000_000 {
                 counter.add(pending)
@@ -271,7 +282,31 @@ enum DiskScanner {
             }
         }
         counter.add(pending)
-        return (result, folders)
+        return (result, folders, owners)
+    }
+
+    /// Mappen in ~/Library waarvan elke submap bij één app hoort.
+    private static let ownerBases = [
+        "Application Support", "Containers", "Group Containers", "Caches", "Logs", "HTTPStorages", "WebKit",
+    ]
+
+    /// De map die bij één app hoort en waarin dit bestand staat, of nil als het bij geen app hoort.
+    static func ownerFolder(of path: String, home h: String) -> String? {
+        func child(_ base: String) -> String? {
+            guard path.hasPrefix(base + "/") else { return nil }
+            let rest = path.dropFirst(base.count + 1)
+            // Een los bestand direct in de map hoort bij geen app.
+            guard let slash = rest.firstIndex(of: "/") else { return nil }
+            return base + "/" + rest[..<slash]
+        }
+        if path.hasPrefix(h + "/Library/") {
+            if path.hasPrefix(h + "/Library/Developer/") { return h + "/Library/Developer" }
+            for base in ownerBases {
+                if let folder = child(h + "/Library/" + base) { return folder }
+            }
+            return nil
+        }
+        return child("/Applications/Utilities") ?? child("/Applications") ?? child(h + "/Applications")
     }
 
     static func allocatedSize(_ path: String) -> UInt64 {

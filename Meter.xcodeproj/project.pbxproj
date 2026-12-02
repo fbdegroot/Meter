@@ -12,6 +12,7 @@
 		220E7B3A23D4DBE10860567C /* DiskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800A570FA55734903F4E2F35 /* DiskView.swift */; };
 		2612CE369EBDB4FC9CF57999 /* CPUView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 814BF3DD4992BB29A4A3EF5F /* CPUView.swift */; };
 		3FCC04F1875A674569A93E9B /* DiskModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4C04AF64A570EA344DB1038 /* DiskModel.swift */; };
+		4B79B8F17F0F8D4AAB8BC420 /* DiskApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D4E7D9E5183DBDB40687765 /* DiskApps.swift */; };
 		4C2D11C31713A535914FD42A /* ProcessesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4680562DCBF44ACCEE57E533 /* ProcessesView.swift */; };
 		4D21A5A6FFA19EB6493D2486 /* OverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCC00EB5B0E7F68DB01B3F87 /* OverviewView.swift */; };
 		646D994972DB6FAF13052C80 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EC4E66B87537583060F9BF1 /* main.swift */; };
@@ -35,6 +36,7 @@
 		1EC4E66B87537583060F9BF1 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		2AE223608EF8D9A1858EEA03 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		3480A406B1E8C89C92160ED8 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		3D4E7D9E5183DBDB40687765 /* DiskApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskApps.swift; sourceTree = "<group>"; };
 		4680562DCBF44ACCEE57E533 /* ProcessesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessesView.swift; sourceTree = "<group>"; };
 		474C20A38201CF9A30CC6F6D /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
 		4E8499DBA08B97C1FAED687A /* CLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLI.swift; sourceTree = "<group>"; };
@@ -105,6 +107,7 @@
 		9609A210A0A613B43F44B730 /* Disk */ = {
 			isa = PBXGroup;
 			children = (
+				3D4E7D9E5183DBDB40687765 /* DiskApps.swift */,
 				8177EDB403FBCE367D62542A /* DiskBucket.swift */,
 				E4C04AF64A570EA344DB1038 /* DiskModel.swift */,
 				0442AEB60651F8B3C0CF321A /* DiskScanner.swift */,
@@ -223,6 +226,7 @@
 				B1DB38FCAB17B70A581ABB25 /* Assessment.swift in Sources */,
 				B5B9FF8BE5CCD103E88EA776 /* CLI.swift in Sources */,
 				2612CE369EBDB4FC9CF57999 /* CPUView.swift in Sources */,
+				4B79B8F17F0F8D4AAB8BC420 /* DiskApps.swift in Sources */,
 				8F6E7666E37D2925A5FCC549 /* DiskBucket.swift in Sources */,
 				3FCC04F1875A674569A93E9B /* DiskModel.swift in Sources */,
 				BD0B0920F861158214559E84 /* DiskScanner.swift in Sources */,
