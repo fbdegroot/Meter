@@ -98,7 +98,7 @@ private struct UsageCard: View {
             }
 
             if mode == .folders {
-                FolderList()
+                FolderBrowser()
             } else if mode == .apps {
                 AppList()
             } else {
@@ -310,129 +310,133 @@ private struct PathRows: View {
     }
 }
 
-/// Per pad: een mappenboom. Bovenaan de mappen in je thuismap, /Applications en /opt/homebrew; klik om een niveau dieper te gaan.
-private struct FolderList: View {
+/// Per pad: de schijf als boom, zoals de lijstweergave van Finder. Klap een map open om te zien wat erin staat.
+/// Groottes die de telling nog niet weet, meet Meter op het moment dat je een map openklapt.
+private struct FolderBrowser: View {
     @Environment(DiskModel.self) private var disk
-    @State private var expanded = Set<String>()
+    @State private var expanded: Set<String> = [
+        (NSHomeDirectory() as NSString).deletingLastPathComponent, NSHomeDirectory(),
+    ]
 
     private struct Row: Identifiable {
-        let folder: FolderSize
+        let entry: FolderEntry?
         let level: Int
-        /// Wat in de map staat maar niet in een getoonde submap: losse bestanden en kleine mappen.
-        var isRest = false
-        var id: String { folder.path + (isRest ? "#rest" : "") }
+        /// Voor de regel met kleine onderdelen: hoeveel en samen hoe groot.
+        var smallCount = 0
+        var smallBytes: UInt64 = 0
+        let parent: String
+
+        var id: String { entry?.path ?? parent + "#klein" }
     }
 
     var body: some View {
-        let top = disk.children(of: nil).filter { $0.bytes >= 100_000_000 }
-        let counted = top.reduce(0) { $0 + $1.bytes }
-        if disk.scan != nil, disk.scan?.tree == nil {
-            Text("Tel opnieuw om de mappen te zien.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-        }
-        ForEach(rows(top, level: 0)) { row in
-            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
-            if row.isRest {
-                HStack(spacing: 8) {
-                    Text("Losse bestanden en kleinere mappen")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 12)
-                    Text(Fmt.disk(row.folder.bytes))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Color.clear.frame(width: 28)
-                }
-                .padding(.leading, 20 + CGFloat(row.level) * 20 + 18)
-                .padding(.trailing, 20)
-                .frame(height: 32)
-            } else {
-                node(row)
-            }
-        }
-        if let scan = disk.scan, scan.tree != nil, disk.volume.used > counted {
-            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Rest van de schijf").font(.system(size: 13)).foregroundStyle(.secondary)
-                    Text("macOS zelf, Time Machine-snapshots, mappen buiten je thuismap en wat Meter niet mag lezen.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer(minLength: 12)
-                Text(Fmt.disk(disk.volume.used - counted))
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+        let rows = rows(of: "/", level: 0)
+        VStack(spacing: 0) {
+            Rectangle().fill(Palette.divider).frame(height: 1)
+            HStack {
+                Text("Naam")
+                Spacer()
+                Text("Grootte").frame(width: 70, alignment: .trailing)
                 Color.clear.frame(width: 28)
             }
-            .padding(.leading, 38)
-            .padding(.trailing, 20)
-            .frame(height: 46)
-        }
-    }
-
-    /// De zichtbare regels: elke map, en onder een opengeklapte map haar submappen.
-    private func rows(_ folders: [FolderSize], level: Int) -> [Row] {
-        folders.flatMap { folder -> [Row] in
-            var result = [Row(folder: folder, level: level)]
-            guard expanded.contains(folder.path) else { return result }
-            let children = disk.children(of: folder.path).filter { $0.bytes >= 100_000_000 }
-            result += rows(children, level: level + 1)
-            let rest = folder.bytes - min(folder.bytes, children.reduce(0) { $0 + $1.bytes })
-            if rest >= 100_000_000 {
-                result.append(Row(folder: FolderSize(path: folder.path, bytes: rest), level: level + 1, isRest: true))
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 20)
+            .frame(height: 28)
+            ForEach(rows) { row in
+                Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
+                if let entry = row.entry {
+                    node(entry, level: row.level)
+                } else {
+                    HStack {
+                        Text("\(row.smallCount) kleinere onderdelen, elk onder 1 MB")
+                        Spacer()
+                        Text(Fmt.disk(row.smallBytes)).monospacedDigit()
+                        Color.clear.frame(width: 28)
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 20 + CGFloat(row.level) * 18 + 44)
+                    .padding(.trailing, 20)
+                    .frame(height: 28)
+                }
             }
-            return result
+        }
+        .task(id: expanded) {
+            for folder in ["/"] + expanded.sorted() {
+                for entry in disk.entries(of: folder) where entry.isDirectory && entry.bytes == nil {
+                    disk.measure(entry.path)
+                }
+            }
         }
     }
 
-    private func node(_ row: Row) -> some View {
-        let path = row.folder.path
-        let canOpen = disk.hasChildren(path)
-        let isOpen = expanded.contains(path)
-        let display = path.abbreviatingHome
-        let slash = display.lastIndex(of: "/")
-        let parent = slash.map { String(display[...$0]) } ?? ""
-        let name = slash.map { String(display[display.index(after: $0)...]) } ?? display
-        return HStack(spacing: 8) {
+    /// De zichtbare regels: wat in een map staat, en onder een opengeklapte map wat daarin staat.
+    private func rows(of folder: String, level: Int) -> [Row] {
+        let entries = disk.entries(of: folder)
+        let big = entries.filter { $0.bytes.map { $0 >= 1_000_000 } ?? true }
+            .sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+            .prefix(200)
+        let small = entries.filter { ($0.bytes ?? 1_000_000) < 1_000_000 }
+        var result: [Row] = []
+        for entry in big {
+            result.append(Row(entry: entry, level: level, parent: folder))
+            if entry.isDirectory, expanded.contains(entry.path) {
+                result += rows(of: entry.path, level: level + 1)
+            }
+        }
+        if !small.isEmpty {
+            result.append(Row(entry: nil, level: level, smallCount: small.count,
+                              smallBytes: small.reduce(0) { $0 + ($1.bytes ?? 0) }, parent: folder))
+        }
+        return result
+    }
+
+    private func node(_ entry: FolderEntry, level: Int) -> some View {
+        let isOpen = expanded.contains(entry.path)
+        return HStack(spacing: 6) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .rotationEffect(.degrees(isOpen ? 90 : 0))
-                .frame(width: 10)
-                .opacity(canOpen ? 1 : 0)
-            (Text(parent).foregroundStyle(.secondary) + Text(name).fontWeight(.semibold))
-                .font(.system(size: 13, design: .monospaced))
+                .frame(width: 12)
+                .opacity(entry.isDirectory ? 1 : 0)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: entry.path))
+                .resizable()
+                .frame(width: 18, height: 18)
+            Text(entry.name)
+                .font(.system(size: 13))
                 .lineLimit(1)
-                .truncationMode(.head)
-                .help(path)
-            Spacer(minLength: 12)
-            Text(Fmt.disk(row.folder.bytes))
-                .font(.system(size: 13, weight: row.level == 0 ? .semibold : .regular))
-                .monospacedDigit()
+                .truncationMode(.middle)
+                .help(entry.path)
+            Spacer(minLength: 16)
+            Group {
+                if let bytes = entry.bytes {
+                    Text(Fmt.disk(bytes)).monospacedDigit()
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            .font(.system(size: 13))
+            .frame(width: 70, alignment: .trailing)
             Button {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
             } label: {
-                Image(systemName: "folder")
+                Image(systemName: "magnifyingglass")
             }
             .buttonStyle(.borderless)
             .help("Toon in Finder")
             .accessibilityLabel("Toon in Finder")
-            .frame(width: 20)
+            .frame(width: 22)
         }
-        .padding(.leading, 20 + CGFloat(row.level) * 20)
+        .padding(.leading, 20 + CGFloat(level) * 18)
         .padding(.trailing, 20)
-        .frame(height: 34)
+        .frame(height: 30)
         .contentShape(.rect)
         .onTapGesture {
-            guard canOpen else { return }
-            withAnimation(.snappy(duration: 0.2)) {
-                if isOpen { expanded.remove(path) } else { expanded.insert(path) }
+            guard entry.isDirectory else { return }
+            withAnimation(.snappy(duration: 0.15)) {
+                if isOpen { expanded.remove(entry.path) } else { expanded.insert(entry.path) }
             }
         }
     }

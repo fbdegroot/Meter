@@ -45,6 +45,7 @@ final class DiskModel {
             DiskScanner.saveCache(result)
             guard let self else { return }
             self.scan = result
+            self.measured = [:]
             self.updateApps()
             self.volume = DiskScanner.volume()
             self.isScanning = false
@@ -103,26 +104,52 @@ final class DiskModel {
         return Array(items.sorted { $0.bytes > $1.bytes }.prefix(limit))
     }
 
-    /// De mappen direct onder een map in de boom van Per pad, groot naar klein. Zonder map: de bovenste laag.
-    func children(of parent: String?) -> [FolderSize] {
-        guard let tree = scan?.tree else { return [] }
+    // MARK: Bladeren (Per pad)
+
+    /// Gemeten groottes van mappen, voor het bladeren in Per pad.
+    private(set) var measured: [String: UInt64] = [:]
+    private(set) var measuring = Set<String>()
+
+    /// De grootte van een map als die al bekend is: gemeten, of uit de telling.
+    func knownSize(_ path: String) -> UInt64? {
+        if let size = measured[path] ?? scan?.tree?[path] { return size }
+        // De thuismap (en /Users eromheen) is de som van haar mappen uit de telling; opnieuw meten duurt minuten.
         let h = DiskScanner.home
-        let rows = tree.compactMap { path, bytes -> FolderSize? in
-            let up = (path as NSString).deletingLastPathComponent
-            let isChild: Bool
-            if let parent {
-                isChild = up == parent
-            } else {
-                // Bovenaan: wat direct in de thuismap staat, plus /Applications en /opt/homebrew.
-                isChild = up == h || path == "/Applications" || path == "/opt/homebrew"
-            }
-            return isChild ? FolderSize(path: path, bytes: bytes) : nil
+        guard path == h || path == (h as NSString).deletingLastPathComponent, let tree = scan?.tree else { return nil }
+        return tree.reduce(0) { total, item in
+            (item.key as NSString).deletingLastPathComponent == h ? total + item.value : total
         }
-        return rows.sorted { $0.bytes > $1.bytes }
     }
 
-    func hasChildren(_ path: String) -> Bool {
-        scan?.tree?.keys.contains { $0.hasPrefix(path + "/") } ?? false
+    /// Meet een map op de achtergrond als de grootte nog niet bekend is.
+    func measure(_ path: String) {
+        guard knownSize(path) == nil, !measuring.contains(path) else { return }
+        measuring.insert(path)
+        Task { [weak self] in
+            let size = await FolderSizer.size(of: path)
+            self?.measured[path] = size
+            self?.measuring.remove(path)
+        }
+    }
+
+    /// Wat er direct in een map staat: mappen en bestanden, met hun grootte voor zover bekend.
+    func entries(of directory: String) -> [FolderEntry] {
+        let url = URL(fileURLWithPath: directory)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey]
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: keys, options: []
+        )) ?? []
+        return contents.compactMap { child in
+            let path = child.path
+            // Andere schijven en de tweede ingang naar dezelfde gegevens van macOS niet meetellen.
+            if FolderSizer.skipped.contains(path) { return nil }
+            let values = try? child.resourceValues(forKeys: Set(keys))
+            if values?.isSymbolicLink == true { return nil }
+            if values?.isDirectory == true {
+                return FolderEntry(path: path, isDirectory: true, bytes: knownSize(path))
+            }
+            return FolderEntry(path: path, isDirectory: false, bytes: UInt64(values?.totalFileAllocatedSize ?? 0))
+        }
     }
 
     /// De grootste mappen in een categorie, groot naar klein.
@@ -170,6 +197,7 @@ final class DiskModel {
                 scan.categories.append(DiskCategory(key: "trash", name: "Prullenmand", group: .files, bytes: moved))
             }
             self.scan = scan
+            self.measured = [:]
             DiskScanner.saveCache(scan)
             self.volume = DiskScanner.volume()
             self.message = failed == 0
@@ -208,4 +236,51 @@ struct DiskItem: Identifiable {
     let paths: [String]
 
     var id: String { (paths.first ?? "") + title }
+}
+
+struct FolderEntry: Identifiable {
+    let path: String
+    let isDirectory: Bool
+    /// Nil zolang een map nog gemeten wordt.
+    let bytes: UInt64?
+
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+}
+
+/// Meet hoe groot een map is. Hooguit vier tegelijk, zodat de schijf en de rest van de Mac bij blijven.
+enum FolderSizer {
+    /// /Volumes zijn andere schijven; /System/Volumes bevat dezelfde gegevens nog een keer (Data, Preboot …).
+    static let skipped: Set<String> = ["/Volumes", "/System/Volumes", "/dev", "/.nofollow", "/.resolve", "/.vol"]
+
+    private static let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    static func size(of path: String) async -> UInt64 {
+        await withCheckedContinuation { continuation in
+            queue.addOperation { continuation.resume(returning: measure(path)) }
+        }
+    }
+
+    private static func measure(_ path: String) -> UInt64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
+        ) else { return 0 }
+        var total: UInt64 = 0
+        while let url = enumerator.nextObject() as? URL {
+            if skipped.contains(url.path) {
+                enumerator.skipDescendants()
+                continue
+            }
+            if let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true {
+                total += UInt64(values.totalFileAllocatedSize ?? 0)
+            }
+        }
+        return total
+    }
 }
