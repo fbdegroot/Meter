@@ -11,7 +11,14 @@ if [[ "${1:-}" == "--from-source" ]]; then
   xcodegen generate -q
   xcodebuild -project Meter.xcodeproj -scheme Meter -configuration Release -derivedDataPath build \
     -destination 'platform=macOS' build -quiet
-  rsync -a --delete build/Build/Products/Release/Meter.app/ "$APP/"
+  # macOS laat een programma een ondertekende app in /Applications alleen overschrijven met App-beheer.
+  if ! rsync -a --delete build/Build/Products/Release/Meter.app/ "$APP/" 2>/dev/null; then
+    echo "✗ macOS staat niet toe dat deze terminal $APP overschrijft (App-beheer)."
+    echo "  Geef de terminal App-beheer in Systeeminstellingen › Privacy en beveiliging › App-beheer,"
+    echo "  of start de nieuwe versie uit build/Build/Products/Release, of breng een release uit:"
+    echo "  dan werkt Meter zichzelf bij via Sparkle."
+    exit 1
+  fi
 else
   WORK=$(mktemp -d)
   gh release download --repo fbdegroot/Meter --pattern 'Meter-*.dmg' --dir "$WORK"

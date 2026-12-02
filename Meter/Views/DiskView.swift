@@ -3,7 +3,8 @@ import SwiftUI
 
 struct DiskView: View {
     @Environment(DiskModel.self) private var disk
-    @State private var pending: CleanupItem?
+    @State private var selected = Set<String>()
+    @State private var confirming = false
 
     var body: some View {
         let volume = disk.volume
@@ -27,49 +28,14 @@ struct DiskView: View {
                 .card(padding: 14)
             }
 
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 14) {
-                    CardTitle(title: "Waar de ruimte heen gaat", detail: "Klik op een vlak om het in Finder te zien")
-                    if disk.scan != nil {
-                        Treemap(categories: disk.categories, cleanable: disk.cleanable(for:))
-                            .frame(height: 430)
-                    } else {
-                        VStack(spacing: 10) {
-                            ProgressView()
-                            Text("Bezig met tellen: \(Fmt.disk(disk.scannedBytes)) tot nu toe")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 430)
-                    }
-                    HStack(spacing: 10) {
-                        Text("weg te halen")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Palette.orange, in: Capsule())
-                        Text("ruimte die je waarschijnlijk zonder gevolgen kwijt kunt")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if disk.isScanning {
-                            ProgressView().controlSize(.small)
-                            Text("Tellen… \(Fmt.disk(disk.scannedBytes))").foregroundStyle(.secondary).monospacedDigit()
-                        } else if let scan = disk.scan {
-                            Text("Geteld om \(Fmt.time(scan.date))").foregroundStyle(.secondary)
-                            Button("Opnieuw tellen") { disk.rescan() }
-                        }
-                    }
-                    .font(.system(size: 12))
-                }
-                .card()
-                .frame(maxWidth: .infinity)
-                .layoutPriority(1)
+            DiskBar()
 
-                CleanupCard(pending: $pending)
-                    .frame(width: 400)
+            HStack(alignment: .top, spacing: 16) {
+                CategoryList()
+                    .frame(maxWidth: .infinity)
+                    .layoutPriority(1)
+                CleanupList(selected: $selected, confirming: $confirming)
+                    .frame(width: 360)
             }
 
             Text("Meter telt alleen mappen waar het in mag. Geef het Volledige schijftoegang in Systeeminstellingen › Privacy en beveiliging, dan valt er minder onder Systeemdata.")
@@ -77,199 +43,436 @@ struct DiskView: View {
                 .foregroundStyle(.secondary)
         }
         .confirmationDialog(
-            pending.map { "\($0.name) naar de prullenmand?" } ?? "",
-            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-            presenting: pending
-        ) { item in
-            Button("Verplaats \(Fmt.disk(item.bytes)) naar de prullenmand") { disk.perform(item) }
+            "\(Fmt.disk(selectedBytes)) naar de prullenmand?",
+            isPresented: $confirming
+        ) {
+            Button("Verplaats naar de prullenmand") {
+                disk.trash(selectedItems)
+                selected.removeAll()
+            }
             Button("Annuleer", role: .cancel) {}
-        } message: { item in
-            Text("\(item.why) Je kunt alles terugzetten vanuit de prullenmand. De ruimte komt pas vrij als je die leegt.")
+        } message: {
+            Text(selectedItems.map(\.name).joined(separator: ", ")
+                 + ".\n\nJe kunt alles terugzetten vanuit de prullenmand. De ruimte komt pas vrij als je die leegt.")
+        }
+    }
+
+    private var selectedItems: [CleanupItem] {
+        (disk.scan?.cleanup ?? []).filter { selected.contains($0.id) }
+    }
+
+    private var selectedBytes: UInt64 {
+        selectedItems.reduce(0) { $0 + $1.bytes }
+    }
+}
+
+/// De hele schijf in één balk: ontwikkeling, bestanden, systeem en apps, vrij.
+private struct DiskBar: View {
+    @Environment(DiskModel.self) private var disk
+
+    var body: some View {
+        let volume = disk.volume
+        VStack(alignment: .leading, spacing: 12) {
+            StackedBar(
+                segments: DiskGroup.allCases.map {
+                    Segment(id: $0.rawValue, value: Double(disk.scan == nil ? 0 : disk.total(of: $0)), color: $0.color)
+                } + [
+                    Segment(id: "used", value: disk.scan == nil ? Double(volume.used) : 0, color: Palette.navy),
+                    Segment(id: "free", value: Double(volume.available), color: Palette.free),
+                ],
+                height: 16, spacing: 2, radius: 5
+            )
+            HStack(spacing: 24) {
+                ForEach(DiskGroup.allCases, id: \.self) { group in
+                    legend(group.color, group.title, disk.total(of: group))
+                }
+                legend(Palette.free, "Vrij", volume.available)
+                Spacer()
+                if disk.isScanning {
+                    ProgressView().controlSize(.small)
+                    Text("Tellen… \(Fmt.disk(disk.scannedBytes))").foregroundStyle(.secondary).monospacedDigit()
+                } else if let scan = disk.scan {
+                    Text("Geteld om \(Fmt.time(scan.date))").foregroundStyle(.secondary)
+                    Button("Opnieuw tellen") { disk.rescan() }
+                }
+            }
+            .font(.system(size: 12))
+        }
+        .card(padding: 18)
+    }
+
+    private func legend(_ color: Color, _ name: String, _ bytes: UInt64) -> some View {
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color)
+                .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(.primary.opacity(0.08)) }
+                .frame(width: 9, height: 9)
+            Text(name)
+            Text(Fmt.disk(bytes)).foregroundStyle(.secondary).monospacedDigit()
         }
     }
 }
 
-private struct CleanupCard: View {
-    @Binding var pending: CleanupItem?
+/// Per soort (ontwikkeling, bestanden, systeem en apps) de categorieën, groot naar klein, in vaste kolommen.
+/// Opengeklapt de grootste mappen erin.
+private struct CategoryList: View {
+    @Environment(DiskModel.self) private var disk
+    @State private var expanded = Set<String>()
+
+    private static let barWidth: CGFloat = 110
+    private static let sizeWidth: CGFloat = 70
+    private static let cleanWidth: CGFloat = 92
+
+    var body: some View {
+        let all = disk.categories
+        // De balken lopen tot de grootste categorie, zodat je de verschillen in één oogopslag ziet.
+        let largest = Double(max(all.map(\.bytes).max() ?? 1, 1))
+        VStack(spacing: 0) {
+            Text("Waar de ruimte heen gaat")
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+            HStack(spacing: 12) {
+                Text("Klik op een regel voor de grootste mappen").lineLimit(1)
+                Spacer(minLength: 12)
+                Text("Grootte").frame(width: Self.sizeWidth, alignment: .trailing)
+                Text("Op te ruimen").frame(width: Self.cleanWidth, alignment: .trailing)
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 4)
+
+            if disk.scan == nil {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Bezig met tellen: \(Fmt.disk(disk.scannedBytes)) tot nu toe")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+            }
+
+            ForEach(DiskGroup.allCases, id: \.self) { group in
+                let items = all.filter { $0.group == group }.sorted { $0.bytes > $1.bytes }
+                let big = items.filter { $0.bytes >= 1_000_000_000 || $0.key == "system" }
+                let small = items.filter { $0.bytes < 1_000_000_000 && $0.key != "system" }
+                if !items.isEmpty {
+                    section(group, total: items.reduce(0) { $0 + $1.bytes })
+                    ForEach(big) { category in
+                        row(category, largest: largest)
+                        if expanded.contains(category.key) { FolderRows(category: category) }
+                    }
+                    if !small.isEmpty {
+                        smallRow(small, group: group, largest: largest)
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 8)
+        .card(padding: 0)
+    }
+
+    private func section(_ group: DiskGroup, total: UInt64) -> some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2).fill(group.color).frame(width: 9, height: 9)
+            Text(group.title.uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.4)
+            Spacer()
+            Text(Fmt.disk(total))
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .padding(.trailing, Self.cleanWidth + 12)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+    }
+
+    /// Een map uit de thuismap heet naar zijn pad (~/.cas), zodat hij niet lijkt op een categorie als Docker.
+    private func title(_ category: DiskCategory) -> String {
+        category.key.hasPrefix(DiskScanner.folderKeyPrefix) ? "~/" + category.name : category.name
+    }
+
+    private func row(_ category: DiskCategory, largest: Double) -> some View {
+        let isOpen = expanded.contains(category.key)
+        let cleanable = disk.cleanable(for: category.key)
+        return VStack(spacing: 0) {
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if isOpen { expanded.remove(category.key) } else { expanded.insert(category.key) }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .frame(width: 10)
+                    Text(title(category))
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                    Spacer(minLength: 12)
+                    MeterBar(fraction: Double(category.bytes) / largest, color: category.group.color, height: 5)
+                        .frame(width: Self.barWidth)
+                    Text(Fmt.disk(category.bytes))
+                        .monospacedDigit()
+                        .frame(width: Self.sizeWidth, alignment: .trailing)
+                    Text(cleanable >= 100_000_000 ? Fmt.disk(cleanable) : "")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Palette.orangeText)
+                        .monospacedDigit()
+                        .frame(width: Self.cleanWidth, alignment: .trailing)
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 20)
+                .frame(height: 32)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func smallRow(_ small: [DiskCategory], group: DiskGroup, largest: Double) -> some View {
+        let key = "__small-\(group.rawValue)"
+        let isOpen = expanded.contains(key)
+        let bytes = small.reduce(0) { $0 + $1.bytes }
+        return VStack(spacing: 0) {
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if isOpen { expanded.remove(key) } else { expanded.insert(key) }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .frame(width: 10)
+                    Text("\(small.count) kleinere, onder 1 GB").foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                    Spacer(minLength: 12)
+                    MeterBar(fraction: Double(bytes) / largest, color: group.color.opacity(0.5), height: 5)
+                        .frame(width: Self.barWidth)
+                    Text(Fmt.disk(bytes))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: Self.sizeWidth, alignment: .trailing)
+                    Text("").frame(width: Self.cleanWidth)
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 20)
+                .frame(height: 32)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            if isOpen {
+                ForEach(small) { category in
+                    HStack(spacing: 12) {
+                        Text(title(category)).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 12)
+                        Text(Fmt.disk(category.bytes))
+                            .monospacedDigit()
+                            .frame(width: Self.sizeWidth, alignment: .trailing)
+                        RevealButton(paths: DiskScanner.paths(for: category.key))
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 42)
+                    .padding(.trailing, 20 + Self.cleanWidth - 22)
+                    .frame(height: 26)
+                    .background(Palette.track.opacity(0.35))
+                }
+            }
+        }
+    }
+}
+
+private struct FolderRows: View {
+    let category: DiskCategory
     @Environment(DiskModel.self) private var disk
 
     var body: some View {
+        let folders = disk.folders(for: category.key)
+        VStack(spacing: 0) {
+            if category.key == "system" {
+                note("macOS zelf, snapshots van Time Machine, swap, en mappen waar Meter niet in mag kijken.")
+            } else if folders.isEmpty {
+                note(disk.scan?.folders == nil
+                     ? "Tel opnieuw om de grootste mappen te zien."
+                     : "Geen map in deze categorie is groter dan 100 MB.")
+            }
+            ForEach(folders) { folder in
+                HStack(spacing: 12) {
+                    Text(folder.path.abbreviatingHome)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .help(folder.path)
+                    Spacer(minLength: 12)
+                    MeterBar(fraction: Double(folder.bytes) / Double(max(category.bytes, 1)), color: category.group.color.opacity(0.5), height: 4)
+                        .frame(width: 110)
+                    Text(Fmt.disk(folder.bytes))
+                        .monospacedDigit()
+                        .frame(width: 70, alignment: .trailing)
+                    RevealButton(paths: [folder.path])
+                        .frame(width: 92, alignment: .trailing)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 42)
+                .padding(.trailing, 20)
+                .frame(height: 28)
+                .background(Palette.track.opacity(0.35))
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 42)
+            .padding(.vertical, 8)
+            .background(Palette.track.opacity(0.35))
+    }
+}
+
+/// Wat er waarschijnlijk zonder gevolgen weg kan, als afvinklijst.
+private struct CleanupList: View {
+    @Binding var selected: Set<String>
+    @Binding var confirming: Bool
+    @Environment(DiskModel.self) private var disk
+
+    var body: some View {
+        let items = disk.scan?.cleanup ?? []
+        let selectedBytes = items.filter { selected.contains($0.id) }.reduce(0) { $0 + $1.bytes }
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Op te ruimen").font(.system(size: 15, weight: .semibold))
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(Fmt.disk(disk.cleanable))
-                        .font(.system(size: 30, weight: .bold))
-                        .tracking(-0.5)
-                        .monospacedDigit()
-                    Text("daarna \(Fmt.disk(disk.volume.available + disk.cleanable)) vrij")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
+                Text("Opruimen").font(.system(size: 15, weight: .semibold))
+                Text("Vink aan wat weg mag. Het gaat naar de prullenmand, dus je kunt het terugzetten.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
 
-            if let items = disk.scan?.cleanup, !items.isEmpty {
-                ForEach(items) { item in
-                    Rectangle().fill(Palette.divider).frame(height: 1)
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.system(size: 13, weight: .semibold))
-                            Text(item.why)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Text(Fmt.disk(item.bytes))
-                            .font(.system(size: 13, weight: .semibold))
-                            .monospacedDigit()
-                        Menu {
-                            if let path = item.revealPath {
-                                Button("Toon in Finder") {
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                }
-                            }
-                            switch item.action {
-                            case .trash:
-                                Button("Naar de prullenmand…") { pending = item }
-                            case .command(let command):
-                                Button("Kopieer opdracht: \(command)") { disk.perform(item) }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .accessibilityLabel("Acties voor \(item.name)")
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                }
-            } else if disk.scan != nil {
+            if items.isEmpty, disk.scan != nil {
+                Rectangle().fill(Palette.divider).frame(height: 1)
                 Text("Niets gevonden dat zonder meer weg kan.")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .padding(20)
             }
+
+            ForEach(items) { item in
+                Rectangle().fill(Palette.divider).frame(height: 1)
+                HStack(alignment: .top, spacing: 10) {
+                    switch item.action {
+                    case .trash:
+                        Toggle(item.name, isOn: Binding(
+                            get: { selected.contains(item.id) },
+                            set: { if $0 { selected.insert(item.id) } else { selected.remove(item.id) } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .labelsHidden()
+                        .padding(.top, 1)
+                    case .command:
+                        Image(systemName: "terminal")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14)
+                            .padding(.top, 2)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name).font(.system(size: 13, weight: .semibold))
+                        Text(item.why)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 14) {
+                            if let path = item.revealPath {
+                                Button("Toon in Finder") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                }
+                            }
+                            if case .command(let command) = item.action {
+                                Button("Kopieer opdracht") { disk.copyCommand(item) }
+                                    .help(command)
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12))
+                    }
+                    Spacer(minLength: 8)
+                    Text(Fmt.disk(item.bytes))
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .contentShape(.rect)
+            }
+
+            Rectangle().fill(Palette.divider).frame(height: 1)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Geselecteerd").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Text(Fmt.disk(selectedBytes)).font(.system(size: 17, weight: .bold)).monospacedDigit()
+                }
+                Spacer()
+                Button("Naar prullenmand…") { confirming = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedBytes == 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(Palette.track.opacity(0.35))
+
+            if disk.trashBytes > 0 {
+                Rectangle().fill(Palette.divider).frame(height: 1)
+                HStack(spacing: 10) {
+                    Image(systemName: "trash").foregroundStyle(.secondary)
+                    Text("In de prullenmand: **\(Fmt.disk(disk.trashBytes))**. Pas als je hem leegt, komt die ruimte vrij.")
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Open") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash"))
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
         }
-        .padding(.bottom, 6)
         .card(padding: 0)
     }
 }
 
-struct Treemap: View {
-    let categories: [DiskCategory]
-    let cleanable: (String) -> UInt64
-
-    private struct Tile: Identifiable {
-        let id: String
-        let name: String
-        let bytes: UInt64
-        let key: String?
-        let cleanable: UInt64
-    }
+/// Toont een map in Finder.
+private struct RevealButton: View {
+    let paths: [String]
 
     var body: some View {
-        GeometryReader { geometry in
-            let columns = DiskGroup.allCases
-                .map { group in (group, categories.filter { $0.group == group && $0.bytes > 0 }) }
-                .filter { !$0.1.isEmpty }
-            let total = Double(categories.reduce(0) { $0 + $1.bytes })
-            let gap: CGFloat = 4
-            let width = geometry.size.width - gap * CGFloat(max(columns.count - 1, 0))
-            HStack(spacing: gap) {
-                ForEach(columns, id: \.0) { group, items in
-                    let columnTotal = Double(items.reduce(0) { $0 + $1.bytes })
-                    column(group: group, tiles: tiles(items, height: geometry.size.height))
-                        .frame(width: total > 0 ? width * columnTotal / total : 0)
-                }
-            }
-        }
-    }
-
-    /// Te kleine vlakken gaan samen in één vlak "Klein", zodat elke naam leesbaar blijft.
-    private func tiles(_ items: [DiskCategory], height: CGFloat) -> [Tile] {
-        var sorted = items.sorted { $0.bytes > $1.bytes }.map {
-            Tile(id: $0.key, name: $0.name, bytes: $0.bytes, key: $0.key, cleanable: cleanable($0.key))
-        }
-        let total = Double(sorted.reduce(0) { $0 + $1.bytes })
-        let minimum: CGFloat = 40
-        while sorted.count > 1,
-              let last = sorted.last,
-              height * Double(last.bytes) / total < minimum {
-            let a = sorted.removeLast()
-            let b = sorted.removeLast()
-            sorted.append(Tile(id: "small-\(a.id)-\(b.id)", name: "Klein", bytes: a.bytes + b.bytes, key: nil,
-                               cleanable: a.cleanable + b.cleanable))
-        }
-        return sorted
-    }
-
-    private func column(group: DiskGroup, tiles: [Tile]) -> some View {
-        GeometryReader { geometry in
-            let total = Double(tiles.reduce(0) { $0 + $1.bytes })
-            let gap: CGFloat = 4
-            let height = geometry.size.height - gap * CGFloat(max(tiles.count - 1, 0))
-            VStack(spacing: gap) {
-                ForEach(Array(tiles.enumerated()), id: \.1.id) { index, tile in
-                    tileView(tile, color: group.shade(index), dark: group != .system)
-                        .frame(height: total > 0 ? height * Double(tile.bytes) / total : 0)
-                }
-            }
-        }
-    }
-
-    private func tileView(_ tile: Tile, color: Color, dark: Bool) -> some View {
-        let paths = tile.key.map(DiskScanner.paths(for:)) ?? []
-        return Button {
-            if !paths.isEmpty {
-                NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
-            }
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(tile.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Text(Fmt.disk(tile.bytes))
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    if tile.cleanable > 1_000_000_000 {
-                        Text(Fmt.disk(tile.cleanable))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Palette.orange, in: Capsule())
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .foregroundStyle(dark ? Color.white : Color(hex: 0x1D1D1F))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(color, in: .rect(cornerRadius: 8))
-            .contentShape(.rect)
+            Image(systemName: "folder")
         }
-        .buttonStyle(.plain)
-        .help("\(tile.name): \(Fmt.disk(tile.bytes))")
-    }
-}
-
-extension DiskGroup {
-    func shade(_ index: Int) -> Color {
-        let shades: [UInt32] = switch self {
-        case .development: [0x2B3448, 0x374159, 0x444E67, 0x515B74, 0x5E6880]
-        case .files: [0x5E6880, 0x66708A, 0x6E7891, 0x78829A, 0x828CA3, 0x8C96AC, 0x96A0B5]
-        case .system: [0xA4ABBA, 0xB3B9C6, 0xC3C8D2, 0xCDD1DA, 0xD8DBE2]
-        }
-        return Color(hex: shades[min(index, shades.count - 1)])
+        .buttonStyle(.borderless)
+        .disabled(paths.isEmpty)
+        .help("Toon in Finder")
+        .accessibilityLabel("Toon in Finder")
     }
 }

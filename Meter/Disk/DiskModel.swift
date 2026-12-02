@@ -14,7 +14,8 @@ final class DiskModel {
     func start() {
         volume = DiskScanner.volume()
         scan = DiskScanner.loadCache()
-        if let scan, scan.date > Date().addingTimeInterval(-6 * 3600) { return }
+        // Een telling van vóór de mappenlijst (02-12-2026) mist de grootste mappen per categorie.
+        if let scan, scan.folders != nil, scan.date > Date().addingTimeInterval(-6 * 3600) { return }
         rescan()
     }
 
@@ -65,33 +66,56 @@ final class DiskModel {
         scan?.cleanup.filter { $0.category == category }.reduce(0) { $0 + $1.bytes } ?? 0
     }
 
-    func perform(_ item: CleanupItem) {
-        switch item.action {
-        case .command(let command):
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(command, forType: .string)
-            message = "De opdracht staat op het klembord. Plak hem in Terminal."
-        case .trash(let paths):
-            Task { [weak self] in
-                let result = await DiskModel.offPool { DiskScanner.trash(paths) }
-                guard let self, var scan = self.scan else { return }
+    /// De grootste mappen in een categorie, groot naar klein.
+    func folders(for key: String) -> [FolderSize] {
+        scan?.folders?[key] ?? []
+    }
+
+    /// Wat er nu in de prullenmand staat: telt nog mee als gebruikt tot je hem leegt.
+    var trashBytes: UInt64 {
+        scan?.categories.first { $0.key == "trash" }?.bytes ?? 0
+    }
+
+    func copyCommand(_ item: CleanupItem) {
+        guard case .command(let command) = item.action else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        message = "De opdracht staat op het klembord. Plak hem in Terminal."
+    }
+
+    /// Verplaatst de gekozen onderdelen in één keer naar de prullenmand en werkt de telling bij.
+    func trash(_ items: [CleanupItem]) {
+        let work = items.compactMap { item -> (item: CleanupItem, paths: [String])? in
+            guard case .trash(let paths) = item.action else { return nil }
+            return (item, paths)
+        }
+        guard !work.isEmpty else { return }
+        Task { [weak self] in
+            let results = await DiskModel.offPool {
+                work.map { (item: $0.item, result: DiskScanner.trash($0.paths)) }
+            }
+            guard let self, var scan = self.scan else { return }
+            var moved: UInt64 = 0
+            var failed = 0
+            for (item, result) in results {
+                moved += result.moved
+                failed += result.failed
                 scan.cleanup.removeAll { $0.id == item.id }
                 if let index = scan.categories.firstIndex(where: { $0.key == item.category }) {
                     scan.categories[index].bytes -= min(scan.categories[index].bytes, result.moved)
                 }
-                if let index = scan.categories.firstIndex(where: { $0.key == "trash" }) {
-                    scan.categories[index].bytes += result.moved
-                } else {
-                    scan.categories.append(DiskCategory(key: "trash", name: "Prullenmand", group: .files, bytes: result.moved))
-                }
-                self.scan = scan
-                DiskScanner.saveCache(scan)
-                self.volume = DiskScanner.volume()
-                let moved = Fmt.disk(result.moved)
-                self.message = result.failed == 0
-                    ? "\(moved) staat in de prullenmand. Leeg die om de ruimte echt vrij te maken."
-                    : "\(moved) staat in de prullenmand; \(result.failed) onderdelen lukten niet."
             }
+            if let index = scan.categories.firstIndex(where: { $0.key == "trash" }) {
+                scan.categories[index].bytes += moved
+            } else {
+                scan.categories.append(DiskCategory(key: "trash", name: "Prullenmand", group: .files, bytes: moved))
+            }
+            self.scan = scan
+            DiskScanner.saveCache(scan)
+            self.volume = DiskScanner.volume()
+            self.message = failed == 0
+                ? "\(Fmt.disk(moved)) staat in de prullenmand. Leeg die om de ruimte echt vrij te maken."
+                : "\(Fmt.disk(moved)) staat in de prullenmand; \(failed) onderdelen lukten niet (in gebruik of geen toegang)."
         }
     }
 

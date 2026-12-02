@@ -41,10 +41,19 @@ struct CleanupItem: Codable, Sendable, Identifiable, Hashable {
     let revealPath: String?
 }
 
+struct FolderSize: Codable, Sendable, Hashable, Identifiable {
+    let path: String
+    var bytes: UInt64
+
+    var id: String { path }
+}
+
 struct DiskScan: Codable, Sendable {
     let date: Date
     var categories: [DiskCategory]
     var cleanup: [CleanupItem]
+    /// Per categorie de grootste mappen daarbinnen. Ontbreekt in een telling van vóór 02-12-2026.
+    var folders: [String: [FolderSize]]?
 }
 
 struct VolumeInfo: Sendable {
@@ -65,10 +74,16 @@ final class ScanCounter: Sendable {
 
 private final class Totals: Sendable {
     let values = Mutex<[String: UInt64]>([:])
+    let folders = Mutex<[String: [String: UInt64]]>([:])
 
-    func merge(_ other: [String: UInt64]) {
+    func merge(_ other: (totals: [String: UInt64], folders: [String: [String: UInt64]])) {
         values.withLock { totals in
-            for (key, value) in other { totals[key, default: 0] += value }
+            for (key, value) in other.totals { totals[key, default: 0] += value }
+        }
+        folders.withLock { folders in
+            for (key, sizes) in other.folders {
+                for (path, value) in sizes { folders[key, default: [:]][path, default: 0] += value }
+            }
         }
     }
 }
@@ -167,7 +182,14 @@ enum DiskScanner {
             categories.append(DiskCategory(key: key, name: name, group: name.hasPrefix(".") ? .development : .files, bytes: bytes))
         }
         categories = categories.filter { $0.bytes > 0 }
-        return DiskScan(date: Date(), categories: categories, cleanup: cleanupItems())
+        // Per categorie de twaalf grootste mappen; meer leest niemand.
+        let folders = totals.folders.withLock { $0 }.mapValues { sizes in
+            sizes.map { FolderSize(path: $0.key, bytes: $0.value) }
+                .sorted { $0.bytes > $1.bytes }
+                .prefix(12)
+                .filter { $0.bytes >= 100_000_000 }
+        }.mapValues(Array.init)
+        return DiskScan(date: Date(), categories: categories, cleanup: cleanupItems(), folders: folders)
     }
 
     /// Losse startpunten zodat het scannen over alle kernen verdeeld kan worden.
@@ -186,45 +208,62 @@ enum DiskScanner {
         return roots
     }
 
+    /// Bij deze categorieën zegt het tweede niveau meer dan het eerste: Xcode/DerivedData, Application Support/<app>.
+    private static let deepCategories: Set<String> = ["xcode", "library", "docker"]
+
+    /// De map waarin een bestand meetelt: één of twee niveaus onder de map van zijn categorie.
+    private static func folder(of path: String, base: String, key: String) -> String {
+        guard path.count > base.count + 1 else { return base }
+        let parts = path.dropFirst(base.count + 1).split(separator: "/", omittingEmptySubsequences: true)
+        let depth = deepCategories.contains(key) ? 2 : 1
+        // Het bestand zelf telt niet als map: een los bestand direct in de map hoort bij de map.
+        let usable = min(depth, parts.count - 1)
+        guard usable > 0 else { return base }
+        return base + "/" + parts.prefix(usable).joined(separator: "/")
+    }
+
     private static func sizes(
         of root: String,
         prefixes: [(path: String, key: String)],
         counter: ScanCounter
-    ) -> [String: UInt64] {
-        func category(_ path: String) -> String? {
-            prefixes.first { path == $0.path || path.hasPrefix($0.path + "/") }?.key
+    ) -> (totals: [String: UInt64], folders: [String: [String: UInt64]]) {
+        func match(_ path: String) -> (path: String, key: String)? {
+            prefixes.first { path == $0.path || path.hasPrefix($0.path + "/") }
         }
 
         var result: [String: UInt64] = [:]
+        var folders: [String: [String: UInt64]] = [:]
         let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
         let rootURL = URL(fileURLWithPath: root)
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return result }
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return (result, folders) }
 
         guard isDirectory.boolValue else {
             if let values = try? rootURL.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
-               let key = category(root) {
+               let key = match(root)?.key {
                 result[key, default: 0] += UInt64(values.totalFileAllocatedSize ?? 0)
             }
-            return result
+            return (result, folders)
         }
 
         // Ligt er geen andere categorie binnen deze map, dan hoort alles erin bij dezelfde.
-        var fixed: String? = prefixes.contains { $0.path.hasPrefix(root + "/") } ? nil : category(root)
+        var fixed: (path: String, key: String)? = prefixes.contains { $0.path.hasPrefix(root + "/") } ? nil : match(root)
         // Een map in de thuismap die nergens onder valt, krijgt een eigen vlak met zijn naam.
-        if fixed == "home", (root as NSString).deletingLastPathComponent == home {
-            fixed = folderKeyPrefix + (root as NSString).lastPathComponent
+        if fixed?.key == "home", (root as NSString).deletingLastPathComponent == home {
+            fixed = (root, folderKeyPrefix + (root as NSString).lastPathComponent)
         }
         guard let enumerator = FileManager.default.enumerator(
             at: rootURL, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
-        ) else { return result }
+        ) else { return (result, folders) }
 
         var pending: UInt64 = 0
         while let url = enumerator.nextObject() as? URL {
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
-                  let size = values.totalFileAllocatedSize,
-                  let key = fixed ?? category(url.path) else { continue }
-            result[key, default: 0] += UInt64(size)
+                  let size = values.totalFileAllocatedSize else { continue }
+            let path = url.path
+            guard let category = fixed ?? match(path) else { continue }
+            result[category.key, default: 0] += UInt64(size)
+            folders[category.key, default: [:]][folder(of: path, base: category.path, key: category.key), default: 0] += UInt64(size)
             pending += UInt64(size)
             if pending > 250_000_000 {
                 counter.add(pending)
@@ -232,7 +271,7 @@ enum DiskScanner {
             }
         }
         counter.add(pending)
-        return result
+        return (result, folders)
     }
 
     static func allocatedSize(_ path: String) -> UInt64 {

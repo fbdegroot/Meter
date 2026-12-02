@@ -285,6 +285,9 @@ enum CLI {
                 let cleanable = scan.cleanup.filter { $0.category == item.key }.reduce(0) { $0 + $1.bytes }
                 print("  " + row([(item.name, 32, false), (Fmt.disk(item.bytes), 9, true)])
                       + (cleanable > 0 ? "  waarvan \(Fmt.disk(cleanable)) op te ruimen" : ""))
+                for folder in (scan.folders?[item.key] ?? []).prefix(3) {
+                    print("      " + row([(home(folder.path), 44, false), (Fmt.disk(folder.bytes), 9, true)]))
+                }
             }
         }
         let total = scan.cleanup.reduce(0) { $0 + $1.bytes }
@@ -505,6 +508,8 @@ struct DiskJSON: Encodable {
         let group: DiskGroup
         let bytes: UInt64
         let cleanableBytes: UInt64
+        /// De grootste mappen in deze categorie.
+        let folders: [FolderSize]
     }
 
     struct Cleanup: Encodable {
@@ -544,7 +549,8 @@ struct DiskJSON: Encodable {
         let all = scan.categories + [DiskCategory(key: "system", name: "Systeemdata", group: .system, bytes: system)]
         return all.map { category in
             Category(key: category.key, name: category.name, group: category.group, bytes: category.bytes,
-                     cleanableBytes: scan.cleanup.filter { $0.category == category.key }.reduce(0) { $0 + $1.bytes })
+                     cleanableBytes: scan.cleanup.filter { $0.category == category.key }.reduce(0) { $0 + $1.bytes },
+                     folders: scan.folders?[category.key] ?? [])
         }
     }
 }
