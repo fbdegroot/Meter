@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 /// Volledige schijftoegang. macOS heeft geen functie om dat te vragen; de gangbare manier is een bestand proberen te
-/// openen dat alleen met dat recht leesbaar is. De toestemmingendatabase van macOS zelf is zo'n bestand.
+/// openen dat alleen met dat recht leesbaar is, zoals de toestemmingendatabase van macOS zelf.
 /// Een mislukte poging toont geen melding.
 @MainActor
 @Observable
@@ -11,11 +11,21 @@ final class DiskAccess {
     private(set) var isGranted = DiskAccess.check()
 
     static func check() -> Bool {
-        let probe = NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db"
-        let handle = open(probe, O_RDONLY)
-        guard handle >= 0 else { return false }
-        close(handle)
-        return true
+        let h = NSHomeDirectory()
+        // Alleen leesbaar met Volledige schijftoegang. Wat op deze Mac bestaat, beslist; ontbreekt alles, dan geen recht.
+        let probes = [
+            "/Library/Application Support/com.apple.TCC/TCC.db",
+            h + "/Library/Safari/Bookmarks.plist",
+            h + "/Library/Mail",
+        ]
+        for probe in probes {
+            let handle = open(probe, O_RDONLY)
+            if handle >= 0 {
+                close(handle)
+                return true
+            }
+        }
+        return false
     }
 
     /// Kijkt elke seconde opnieuw, tot het recht er is. Daarna gaat de app vanzelf verder.
