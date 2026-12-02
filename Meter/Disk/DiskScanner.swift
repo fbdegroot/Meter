@@ -57,6 +57,9 @@ struct DiskScan: Codable, Sendable {
     /// Per map die bij één app hoort (de app zelf, Application Support/<app>, Containers/<id> …) de grootte.
     /// Ontbreekt in een telling van vóór 0.4.0.
     var owners: [String: UInt64]?
+    /// De grootte van elke map tot vier niveaus onder de thuismap en drie onder /Applications en /opt/homebrew,
+    /// alleen mappen van 50 MB of meer. Ontbreekt in een telling van vóór 0.5.0.
+    var tree: [String: UInt64]?
 }
 
 struct VolumeInfo: Sendable {
@@ -79,8 +82,12 @@ private final class Totals: Sendable {
     let values = Mutex<[String: UInt64]>([:])
     let folders = Mutex<[String: [String: UInt64]]>([:])
     let owners = Mutex<[String: UInt64]>([:])
+    let tree = Mutex<[String: UInt64]>([:])
 
-    func merge(_ other: (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64])) {
+    func merge(_ other: (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64], tree: [String: UInt64])) {
+        tree.withLock { tree in
+            for (key, value) in other.tree { tree[key, default: 0] += value }
+        }
         owners.withLock { owners in
             for (key, value) in other.owners { owners[key, default: 0] += value }
         }
@@ -197,7 +204,8 @@ enum DiskScanner {
                 .filter { $0.bytes >= 100_000_000 }
         }.mapValues(Array.init)
         return DiskScan(date: Date(), categories: categories, cleanup: cleanupItems(), folders: folders,
-                        owners: totals.owners.withLock { $0 }.filter { $0.value >= 10_000_000 })
+                        owners: totals.owners.withLock { $0 }.filter { $0.value >= 10_000_000 },
+                        tree: totals.tree.withLock { $0 }.filter { $0.value >= 50_000_000 })
     }
 
     /// Losse startpunten zodat het scannen over alle kernen verdeeld kan worden.
@@ -234,7 +242,7 @@ enum DiskScanner {
         of root: String,
         prefixes: [(path: String, key: String)],
         counter: ScanCounter
-    ) -> (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64]) {
+    ) -> (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64], tree: [String: UInt64]) {
         func match(_ path: String) -> (path: String, key: String)? {
             prefixes.first { path == $0.path || path.hasPrefix($0.path + "/") }
         }
@@ -242,18 +250,21 @@ enum DiskScanner {
         var result: [String: UInt64] = [:]
         var folders: [String: [String: UInt64]] = [:]
         var owners: [String: UInt64] = [:]
+        var tree: [String: UInt64] = [:]
+        var lastDirectory = ""
+        var lastKeys: [String] = []
         let h = home
         let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
         let rootURL = URL(fileURLWithPath: root)
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return (result, folders, owners) }
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return (result, folders, owners, tree) }
 
         guard isDirectory.boolValue else {
             if let values = try? rootURL.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
                let key = match(root)?.key {
                 result[key, default: 0] += UInt64(values.totalFileAllocatedSize ?? 0)
             }
-            return (result, folders, owners)
+            return (result, folders, owners, tree)
         }
 
         // Ligt er geen andere categorie binnen deze map, dan hoort alles erin bij dezelfde.
@@ -264,7 +275,7 @@ enum DiskScanner {
         }
         guard let enumerator = FileManager.default.enumerator(
             at: rootURL, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
-        ) else { return (result, folders, owners) }
+        ) else { return (result, folders, owners, tree) }
 
         var pending: UInt64 = 0
         while let url = enumerator.nextObject() as? URL {
@@ -275,6 +286,15 @@ enum DiskScanner {
             result[category.key, default: 0] += UInt64(size)
             folders[category.key, default: [:]][folder(of: path, base: category.path, key: category.key), default: 0] += UInt64(size)
             if let owner = ownerFolder(of: path, home: h) { owners[owner, default: 0] += UInt64(size) }
+            // Bestanden in dezelfde map volgen elkaar op; de mappen erboven hoeven maar één keer bepaald.
+            if let slash = path.lastIndex(of: "/") {
+                let directory = String(path[..<slash])
+                if directory != lastDirectory {
+                    lastDirectory = directory
+                    lastKeys = treeKeys(ofDirectory: directory, home: h)
+                }
+                for key in lastKeys { tree[key, default: 0] += UInt64(size) }
+            }
             pending += UInt64(size)
             if pending > 250_000_000 {
                 counter.add(pending)
@@ -282,7 +302,30 @@ enum DiskScanner {
             }
         }
         counter.add(pending)
-        return (result, folders, owners)
+        return (result, folders, owners, tree)
+    }
+
+    /// De mappen waarin een map meetelt in de boom van Per pad: zijzelf en haar bovenliggende mappen,
+    /// tot vier niveaus onder de thuismap en drie onder /.
+    static func treeKeys(ofDirectory directory: String, home h: String) -> [String] {
+        let base: String
+        let depth: Int
+        if directory == h || directory.hasPrefix(h + "/") {
+            base = h
+            depth = 4
+        } else if directory.hasPrefix("/Applications") || directory.hasPrefix("/opt/homebrew") {
+            base = ""
+            depth = 3
+        } else {
+            return []
+        }
+        var keys: [String] = []
+        var current = base
+        for part in directory.dropFirst(base.count).split(separator: "/").prefix(depth) {
+            current += "/" + part
+            keys.append(current)
+        }
+        return keys
     }
 
     /// Mappen in ~/Library waarvan elke submap bij één app hoort.

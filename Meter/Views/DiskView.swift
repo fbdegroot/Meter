@@ -310,80 +310,130 @@ private struct PathRows: View {
     }
 }
 
-/// Voor wie de paden wil zien: elke categorie van de telling met haar map, opengeklapt de grootste mappen erin.
+/// Per pad: een mappenboom. Bovenaan de mappen in je thuismap, /Applications en /opt/homebrew; klik om een niveau dieper te gaan.
 private struct FolderList: View {
     @Environment(DiskModel.self) private var disk
     @State private var expanded = Set<String>()
 
+    private struct Row: Identifiable {
+        let folder: FolderSize
+        let level: Int
+        /// Wat in de map staat maar niet in een getoonde submap: losse bestanden en kleine mappen.
+        var isRest = false
+        var id: String { folder.path + (isRest ? "#rest" : "") }
+    }
+
     var body: some View {
-        let all = disk.categories.sorted { $0.bytes > $1.bytes }
-        let categories = all.filter { $0.bytes >= 100_000_000 }
-        let rest = all.filter { $0.bytes < 100_000_000 }
-        ForEach(categories) { category in
-            let paths = category.key == "system" ? [] : DiskScanner.paths(for: category.key)
-            let isOpen = expanded.contains(category.key)
-            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 64)
-            Button {
-                withAnimation(.snappy(duration: 0.2)) {
-                    if isOpen { expanded.remove(category.key) } else { expanded.insert(category.key) }
-                }
-            } label: {
-                HStack(spacing: 14) {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(DiskBucket.of(category).color)
-                        .frame(width: 10, height: 10)
-                        .frame(width: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(category.key == "system" ? "Systeemdata" : category.name)
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(paths.isEmpty ? "Niet aan een map te koppelen" : paths.map(\.abbreviatingHome).joined(separator: ", "))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 16)
-                    Text(Fmt.disk(category.bytes)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isOpen ? 90 : 0))
-                        .frame(width: 12)
-                }
+        let top = disk.children(of: nil).filter { $0.bytes >= 100_000_000 }
+        let counted = top.reduce(0) { $0 + $1.bytes }
+        if disk.scan != nil, disk.scan?.tree == nil {
+            Text("Tel opnieuw om de mappen te zien.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
-                .frame(height: 44)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            if isOpen {
-                let folders = disk.folders(for: category.key)
-                if folders.isEmpty {
-                    Text(category.key == "system"
-                         ? "macOS zelf, Time Machine-snapshots en mappen waar Meter niet in mag kijken."
-                         : "Geen map hierin is groter dan 100 MB.")
+                .padding(.vertical, 16)
+        }
+        ForEach(rows(top, level: 0)) { row in
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
+            if row.isRest {
+                HStack(spacing: 8) {
+                    Text("Losse bestanden en kleinere mappen")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 64)
-                        .padding(.vertical, 8)
-                        .background(Palette.track.opacity(0.35))
-                } else {
-                    PathRows(rows: folders)
+                    Spacer(minLength: 12)
+                    Text(Fmt.disk(row.folder.bytes))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Color.clear.frame(width: 28)
                 }
+                .padding(.leading, 20 + CGFloat(row.level) * 20 + 18)
+                .padding(.trailing, 20)
+                .frame(height: 32)
+            } else {
+                node(row)
             }
         }
-        if !rest.isEmpty {
-            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 64)
-            HStack(spacing: 14) {
-                Color.clear.frame(width: 30)
-                Text("\(rest.count) kleinere, elk onder 100 MB").font(.system(size: 13)).foregroundStyle(.secondary)
-                Spacer(minLength: 16)
-                Text(Fmt.disk(rest.reduce(0) { $0 + $1.bytes }))
-                    .font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit()
-                Color.clear.frame(width: 12)
+        if let scan = disk.scan, scan.tree != nil, disk.volume.used > counted {
+            Rectangle().fill(Palette.divider).frame(height: 1).padding(.leading, 20)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Rest van de schijf").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text("macOS zelf, Time Machine-snapshots, mappen buiten je thuismap en wat Meter niet mag lezen.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 12)
+                Text(Fmt.disk(disk.volume.used - counted))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Color.clear.frame(width: 28)
             }
-            .padding(.horizontal, 20)
-            .frame(height: 44)
+            .padding(.leading, 38)
+            .padding(.trailing, 20)
+            .frame(height: 46)
+        }
+    }
+
+    /// De zichtbare regels: elke map, en onder een opengeklapte map haar submappen.
+    private func rows(_ folders: [FolderSize], level: Int) -> [Row] {
+        folders.flatMap { folder -> [Row] in
+            var result = [Row(folder: folder, level: level)]
+            guard expanded.contains(folder.path) else { return result }
+            let children = disk.children(of: folder.path).filter { $0.bytes >= 100_000_000 }
+            result += rows(children, level: level + 1)
+            let rest = folder.bytes - min(folder.bytes, children.reduce(0) { $0 + $1.bytes })
+            if rest >= 100_000_000 {
+                result.append(Row(folder: FolderSize(path: folder.path, bytes: rest), level: level + 1, isRest: true))
+            }
+            return result
+        }
+    }
+
+    private func node(_ row: Row) -> some View {
+        let path = row.folder.path
+        let canOpen = disk.hasChildren(path)
+        let isOpen = expanded.contains(path)
+        let display = path.abbreviatingHome
+        let slash = display.lastIndex(of: "/")
+        let parent = slash.map { String(display[...$0]) } ?? ""
+        let name = slash.map { String(display[display.index(after: $0)...]) } ?? display
+        return HStack(spacing: 8) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                .frame(width: 10)
+                .opacity(canOpen ? 1 : 0)
+            (Text(parent).foregroundStyle(.secondary) + Text(name).fontWeight(.semibold))
+                .font(.system(size: 13, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.head)
+                .help(path)
+            Spacer(minLength: 12)
+            Text(Fmt.disk(row.folder.bytes))
+                .font(.system(size: 13, weight: row.level == 0 ? .semibold : .regular))
+                .monospacedDigit()
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            } label: {
+                Image(systemName: "folder")
+            }
+            .buttonStyle(.borderless)
+            .help("Toon in Finder")
+            .accessibilityLabel("Toon in Finder")
+            .frame(width: 20)
+        }
+        .padding(.leading, 20 + CGFloat(row.level) * 20)
+        .padding(.trailing, 20)
+        .frame(height: 34)
+        .contentShape(.rect)
+        .onTapGesture {
+            guard canOpen else { return }
+            withAnimation(.snappy(duration: 0.2)) {
+                if isOpen { expanded.remove(path) } else { expanded.insert(path) }
+            }
         }
     }
 }

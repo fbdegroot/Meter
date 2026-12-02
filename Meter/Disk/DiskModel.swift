@@ -20,7 +20,7 @@ final class DiskModel {
         scan = DiskScanner.loadCache()
         updateApps()
         // Een telling van vóór de mappenlijst (02-12-2026) mist de grootste mappen per categorie.
-        if let scan, scan.folders != nil, scan.owners != nil, scan.date > Date().addingTimeInterval(-6 * 3600) { return }
+        if let scan, scan.folders != nil, scan.owners != nil, scan.tree != nil, scan.date > Date().addingTimeInterval(-6 * 3600) { return }
         rescan()
     }
 
@@ -101,6 +101,28 @@ final class DiskModel {
             }
         }
         return Array(items.sorted { $0.bytes > $1.bytes }.prefix(limit))
+    }
+
+    /// De mappen direct onder een map in de boom van Per pad, groot naar klein. Zonder map: de bovenste laag.
+    func children(of parent: String?) -> [FolderSize] {
+        guard let tree = scan?.tree else { return [] }
+        let h = DiskScanner.home
+        let rows = tree.compactMap { path, bytes -> FolderSize? in
+            let up = (path as NSString).deletingLastPathComponent
+            let isChild: Bool
+            if let parent {
+                isChild = up == parent
+            } else {
+                // Bovenaan: wat direct in de thuismap staat, plus /Applications en /opt/homebrew.
+                isChild = up == h || path == "/Applications" || path == "/opt/homebrew"
+            }
+            return isChild ? FolderSize(path: path, bytes: bytes) : nil
+        }
+        return rows.sorted { $0.bytes > $1.bytes }
+    }
+
+    func hasChildren(_ path: String) -> Bool {
+        scan?.tree?.keys.contains { $0.hasPrefix(path + "/") } ?? false
     }
 
     /// De grootste mappen in een categorie, groot naar klein.
