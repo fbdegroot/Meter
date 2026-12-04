@@ -266,7 +266,7 @@ struct CostTable: View {
                 .padding(.bottom, 10)
             HStack(spacing: 16) {
                 Text(mode == .app ? "App" : "Sessie").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Sessie").frame(width: Self.sessionWidth, alignment: .leading)
+                if mode == .app { Text("Sessie").frame(width: Self.sessionWidth, alignment: .leading) }
                 Text("Processen").frame(width: 80, alignment: .trailing)
                 Text("Geheugen, deel van \(Fmt.memory(totalMemory))").frame(width: 190, alignment: .leading)
                 Text("CPU, deel van je Mac").frame(width: 190, alignment: .leading)
@@ -296,6 +296,15 @@ struct CostTable: View {
                                 .frame(width: 10)
                             AppIcon(path: group.iconPath, size: 18)
                             Text(group.name).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                            if mode == .session, let link = Set(group.processes.compactMap(\.session)).first?.link {
+                                // De sessie staat al in de eerste kolom; dit knopje opent hem in de app.
+                                Link(destination: link) {
+                                    Image(systemName: "arrow.up.forward.square")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open de sessie \"\(group.name)\" in de app")
+                            }
                             if let summary = group.summary {
                                 Text(summary)
                                     .font(.system(size: 12))
@@ -374,7 +383,7 @@ struct CostTable: View {
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Color.clear.frame(width: Self.sessionWidth, height: 1)
+                    if mode == .app { Color.clear.frame(width: Self.sessionWidth, height: 1) }
                     Text("\(rest.reduce(0) { $0 + $1.processes.count })")
                         .foregroundStyle(.secondary)
                         .frame(width: 80, alignment: .trailing)
@@ -404,7 +413,7 @@ struct CostTable: View {
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Color.clear.frame(width: Self.sessionWidth, height: 1)
+                    if mode == .app { Color.clear.frame(width: Self.sessionWidth, height: 1) }
                     Text("").frame(width: 80)
                     Text("").frame(width: 190)
                     BarCell(value: Fmt.percent(unattributedCores / Double(totalCores), digits: 1),
@@ -424,8 +433,10 @@ struct CostTable: View {
     static let sessionWidth: CGFloat = 200
 
     /// Eén sessie als klikbare naam; meerdere als aantal.
+    /// Per sessie geen eigen kolom: de sessie staat dan al in de eerste.
     @ViewBuilder
     private func sessionCell(_ sessions: Set<AgentSession>) -> some View {
+        if mode == .app {
         Group {
             if sessions.count == 1, let session = sessions.first {
                 SessionBadge(session: session)
@@ -436,6 +447,7 @@ struct CostTable: View {
             }
         }
         .frame(width: Self.sessionWidth, alignment: .leading)
+        }
     }
 }
 
@@ -495,7 +507,6 @@ struct SessionBadge: View {
         HStack(spacing: 5) {
             AgentIcon(agent: session.agent, size: 14)
             Text(session.title)
-                .foregroundStyle(Palette.blue)
                 .lineLimit(1)
         }
         .font(.system(size: 12))

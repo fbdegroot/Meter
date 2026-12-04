@@ -87,7 +87,7 @@ struct ProcessesView: View {
                         HStack(spacing: 5) {
                             if let agent = node.agent { AgentIcon(agent: agent, size: 13) }
                             Text(node.session)
-                                .foregroundStyle(node.sessionLink == nil ? .secondary : Palette.blue)
+                                .foregroundStyle(node.sessionLink == nil ? .secondary : .primary)
                                 .lineLimit(1)
                         }
                         .help(node.session)
