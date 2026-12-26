@@ -76,6 +76,9 @@ Het project staat in `project.yml`; `Meter.xcodeproj` maakt `xcodegen` daaruit.
 | Schijf | alle mappen in de thuismap, `/Applications` en `/opt/homebrew`; de rest is Systeemdata |
 
 De telling van de schijf wordt bewaard in `~/Library/Application Support/Meter/disk-scan.json` en is zes uur geldig.
+Een kloon (een kopie die op APFS zijn inhoud deelt met het origineel) telt één keer mee, bij de map die de telling het
+eerst tegenkomt (`Meter/Disk/CloneLedger.swift`). Een map die je in Per pad los laat meten, telt alleen klonen binnen
+zichzelf één keer.
 Zonder Volledige schijftoegang telt Meter een deel van de bibliotheek niet mee; dat valt dan onder Systeemdata.
 
 ## Nakijken zonder schermopname

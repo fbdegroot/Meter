@@ -60,6 +60,8 @@ struct DiskScan: Codable, Sendable {
     /// De grootte van elke map tot vier niveaus onder de thuismap en drie onder /Applications en /opt/homebrew,
     /// alleen mappen van 50 MB of meer. Ontbreekt in een telling van vóór 0.5.0.
     var tree: [String: UInt64]?
+    /// Elke kloon is één keer geteld. Ontbreekt in een telling van vóór 0.5.1; die is te hoog en telt niet meer.
+    var clonesCountedOnce: Bool?
 }
 
 struct VolumeInfo: Sendable {
@@ -172,6 +174,7 @@ enum DiskScanner {
             .sorted { $0.path.count > $1.path.count }
         let roots = scanRoots()
         let totals = Totals()
+        let clones = CloneLedger()
 
         // Niet alle kernen tegelijk, zodat de rest van de Mac blijft lopen. Op lage prioriteit duurde het
         // tellen meer dan twintig minuten; op deze prioriteit een paar minuten.
@@ -181,7 +184,7 @@ enum DiskScanner {
         for root in roots {
             slots.wait()
             queue.async(group: group) {
-                totals.merge(sizes(of: root, prefixes: prefixes, counter: counter))
+                totals.merge(sizes(of: root, prefixes: prefixes, counter: counter, clones: clones))
                 slots.signal()
             }
         }
@@ -205,7 +208,8 @@ enum DiskScanner {
         }.mapValues(Array.init)
         return DiskScan(date: Date(), categories: categories, cleanup: cleanupItems(), folders: folders,
                         owners: totals.owners.withLock { $0 }.filter { $0.value >= 10_000_000 },
-                        tree: totals.tree.withLock { $0 }.filter { $0.value >= 50_000_000 })
+                        tree: totals.tree.withLock { $0 }.filter { $0.value >= 50_000_000 },
+                        clonesCountedOnce: true)
     }
 
     /// Losse startpunten zodat het scannen over alle kernen verdeeld kan worden.
@@ -241,7 +245,8 @@ enum DiskScanner {
     private static func sizes(
         of root: String,
         prefixes: [(path: String, key: String)],
-        counter: ScanCounter
+        counter: ScanCounter,
+        clones: CloneLedger
     ) -> (totals: [String: UInt64], folders: [String: [String: UInt64]], owners: [String: UInt64], tree: [String: UInt64]) {
         func match(_ path: String) -> (path: String, key: String)? {
             prefixes.first { path == $0.path || path.hasPrefix($0.path + "/") }
@@ -254,15 +259,15 @@ enum DiskScanner {
         var lastDirectory = ""
         var lastKeys: [String] = []
         let h = home
-        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+        let keys = CloneLedger.keys
         let rootURL = URL(fileURLWithPath: root)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) else { return (result, folders, owners, tree) }
 
         guard isDirectory.boolValue else {
-            if let values = try? rootURL.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
-               let key = match(root)?.key {
-                result[key, default: 0] += UInt64(values.totalFileAllocatedSize ?? 0)
+            if let values = try? rootURL.resourceValues(forKeys: Set(keys)), let key = match(root)?.key,
+               let size = clones.bytes(of: rootURL, values: values) {
+                result[key, default: 0] += size
             }
             return (result, folders, owners, tree)
         }
@@ -279,13 +284,12 @@ enum DiskScanner {
 
         var pending: UInt64 = 0
         while let url = enumerator.nextObject() as? URL {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
-                  let size = values.totalFileAllocatedSize else { continue }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), let size = clones.bytes(of: url, values: values) else { continue }
             let path = url.path
             guard let category = fixed ?? match(path) else { continue }
-            result[category.key, default: 0] += UInt64(size)
-            folders[category.key, default: [:]][folder(of: path, base: category.path, key: category.key), default: 0] += UInt64(size)
-            if let owner = ownerFolder(of: path, home: h) { owners[owner, default: 0] += UInt64(size) }
+            result[category.key, default: 0] += size
+            folders[category.key, default: [:]][folder(of: path, base: category.path, key: category.key), default: 0] += size
+            if let owner = ownerFolder(of: path, home: h) { owners[owner, default: 0] += size }
             // Bestanden in dezelfde map volgen elkaar op; de mappen erboven hoeven maar één keer bepaald.
             if let slash = path.lastIndex(of: "/") {
                 let directory = String(path[..<slash])
@@ -293,9 +297,9 @@ enum DiskScanner {
                     lastDirectory = directory
                     lastKeys = treeKeys(ofDirectory: directory, home: h)
                 }
-                for key in lastKeys { tree[key, default: 0] += UInt64(size) }
+                for key in lastKeys { tree[key, default: 0] += size }
             }
-            pending += UInt64(size)
+            pending += size
             if pending > 250_000_000 {
                 counter.add(pending)
                 pending = 0
@@ -352,19 +356,19 @@ enum DiskScanner {
         return child("/Applications/Utilities") ?? child("/Applications") ?? child(h + "/Applications")
     }
 
-    static func allocatedSize(_ path: String) -> UInt64 {
+    static func allocatedSize(_ path: String, clones: CloneLedger) -> UInt64 {
         let url = URL(fileURLWithPath: path)
-        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
-        if let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true {
-            return UInt64(values.totalFileAllocatedSize ?? 0)
+        let keys = CloneLedger.keys
+        if let values = try? url.resourceValues(forKeys: Set(keys)), let size = clones.bytes(of: url, values: values) {
+            return size
         }
         guard let enumerator = FileManager.default.enumerator(
             at: url, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
         ) else { return 0 }
         var total: UInt64 = 0
         while let child = enumerator.nextObject() as? URL {
-            if let values = try? child.resourceValues(forKeys: Set(keys)), values.isRegularFile == true {
-                total += UInt64(values.totalFileAllocatedSize ?? 0)
+            if let values = try? child.resourceValues(forKeys: Set(keys)) {
+                total += clones.bytes(of: child, values: values) ?? 0
             }
         }
         return total
@@ -382,7 +386,8 @@ enum DiskScanner {
             let children = existing.flatMap { folder in
                 ((try? fileManager.contentsOfDirectory(atPath: folder)) ?? []).map { folder + "/" + $0 }
             }
-            let size = children.reduce(UInt64(0)) { $0 + allocatedSize($1) }
+            let clones = CloneLedger()
+            let size = children.reduce(UInt64(0)) { $0 + allocatedSize($1, clones: clones) }
             guard size > 50_000_000 else { return }
             items.append(CleanupItem(
                 id: id, name: name, why: why, category: category, bytes: size,
@@ -418,7 +423,8 @@ enum DiskScanner {
             let date = values?.addedToDirectoryDate ?? values?.contentModificationDate ?? Date()
             return date < cutoff
         }
-        let size = old.reduce(UInt64(0)) { $0 + allocatedSize($1.path) }
+        let clones = CloneLedger()
+        let size = old.reduce(UInt64(0)) { $0 + allocatedSize($1.path, clones: clones) }
         guard size > 50_000_000 else { return nil }
         return CleanupItem(
             id: "downloads", name: "Downloads ouder dan 90 dagen",
@@ -467,8 +473,9 @@ enum DiskScanner {
     static func trash(_ paths: [String]) -> (moved: UInt64, failed: Int) {
         var moved: UInt64 = 0
         var failed = 0
+        let clones = CloneLedger()
         for path in paths {
-            let size = allocatedSize(path)
+            let size = allocatedSize(path, clones: clones)
             do {
                 try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
                 moved += size
@@ -488,7 +495,8 @@ enum DiskScanner {
 
     static func loadCache() -> DiskScan? {
         guard let data = try? Data(contentsOf: cacheURL) else { return nil }
-        return try? JSONDecoder().decode(DiskScan.self, from: data)
+        guard let scan = try? JSONDecoder().decode(DiskScan.self, from: data), scan.clonesCountedOnce == true else { return nil }
+        return scan
     }
 
     static func saveCache(_ scan: DiskScan) {

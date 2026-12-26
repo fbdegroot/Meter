@@ -267,7 +267,8 @@ enum FolderSizer {
     }
 
     private static func measure(_ path: String) -> UInt64 {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+        let keys = CloneLedger.keys
+        let clones = CloneLedger()
         guard let enumerator = FileManager.default.enumerator(
             at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
         ) else { return 0 }
@@ -277,8 +278,8 @@ enum FolderSizer {
                 enumerator.skipDescendants()
                 continue
             }
-            if let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true {
-                total += UInt64(values.totalFileAllocatedSize ?? 0)
+            if let values = try? url.resourceValues(forKeys: Set(keys)) {
+                total += clones.bytes(of: url, values: values) ?? 0
             }
         }
         return total
