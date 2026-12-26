@@ -6,6 +6,18 @@
         <description>Latest Meter releases</description>
         <language>en</language>
         <item>
+            <title>Version 0.5.1</title>
+            <pubDate>Sat, 26 Dec 2026 03:13:24 +0000</pubDate>
+            <sparkle:version>6</sparkle:version>
+            <sparkle:shortVersionString>0.5.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <enclosure
+                url="https://github.com/fbdegroot/Meter/releases/download/v0.5.1/Meter-0.5.1.dmg"
+                length="3053009"
+                type="application/octet-stream"
+                sparkle:edSignature="+d9DTKsi0H4p/7aOcwO9BWep6kk2twOEzx+eqT1jHs7m9z/AnJvdMT7TAhoLPjcc12BEnuhfPRuU97HNjcDUAw=="/>
+        </item>
+        <item>
             <title>Version 0.5.0</title>
             <pubDate>Wed, 02 Dec 2026 16:05:24 +0000</pubDate>
             <sparkle:version>5</sparkle:version>
